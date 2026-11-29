@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import AsyncMock, call, patch
 
 import pytest
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from custom_components.wican.coordinator import MeatPiDataUpdateCoordinator
@@ -446,3 +447,29 @@ async def test_rotating_payload_keys_are_capped(
         {"status": {"device_id": "test_device_123", "uptime": "new"}},
     )
     assert coordinator.data["status"]["uptime"] == "new"
+
+
+async def test_refresh_override_passes_on_what_it_is_given(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """The quiet refresh replaces log_failures and nothing else.
+
+    _async_refresh is private to Home Assistant's coordinator, which calls it
+    with keywords. A parameter a later release adds must reach the base class
+    as given, not fail the refresh of every device with a TypeError.
+    """
+    coordinator = MeatPiDataUpdateCoordinator(hass, mock_config_entry)
+
+    with patch.object(
+        DataUpdateCoordinator, "_async_refresh", new_callable=AsyncMock,
+    ) as base:
+        await coordinator._async_refresh(  # noqa: SLF001
+            log_failures=True, scheduled=True, added_by_a_later_release=1,
+        )
+        await coordinator._async_refresh(True, True)  # noqa: SLF001
+
+    assert base.await_args_list == [
+        call(False, scheduled=True, added_by_a_later_release=1),
+        call(False, True),
+    ]

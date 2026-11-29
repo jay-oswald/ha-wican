@@ -208,9 +208,8 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _async_refresh(
         self,
         log_failures: bool = True,  # noqa: ARG002
-        raise_on_auth_failed: bool = False,
-        scheduled: bool = False,
-        raise_on_entry_error: bool = False,
+        *args: Any,
+        **kwargs: Any,
     ) -> None:
         """Refresh without the base class's error line for a quiet device.
 
@@ -218,13 +217,13 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         pushing, which _async_update_data logs at info level itself. An
         unexpected exception is still logged by the base class whatever
         ``log_failures`` says.
+
+        This method is private to Home Assistant's coordinator, which calls
+        it with keywords. Only ``log_failures`` is replaced; the rest is
+        passed on as given, so a parameter a later release adds does not
+        fail every refresh.
         """
-        await super()._async_refresh(
-            False,
-            raise_on_auth_failed,
-            scheduled,
-            raise_on_entry_error,
-        )
+        await super()._async_refresh(False, *args, **kwargs)
 
     def staleness_threshold(self) -> float:
         """Return the seconds without a push after which the device is stale."""
