@@ -924,7 +924,6 @@ def _answer_accepted_push(
     _clear_webhook_repair(hass, entry)
 
     reported = _reported_webhook_rev(data)
-    _remember_reply_support(hass, entry, reads_reply=reported is not None)
     if reported is None:
         _retry_registration_after_push(hass, entry)
         return Response(status=HTTPStatus.NO_CONTENT)
@@ -1219,6 +1218,16 @@ async def async_setup_entry(  # noqa: C901, PLR0915
                 text="Device identity mismatch",
                 status=HTTPStatus.FORBIDDEN,
             )
+
+        # Whether the device reads push replies is learned from this push,
+        # and noted before anything below asks for a registration: that
+        # registration has to carry the revision as well. One without it
+        # leaves the device with no revision, just after the reply to this
+        # very push gave it one (a first push comes from an address not seen
+        # before, which asks for a registration).
+        _remember_reply_support(
+            hass, entry, reads_reply=_reported_webhook_rev(data) is not None,
+        )
 
         # Persist any device-reported info (fw/hw versions, connection data).
         _persist_device_reported_info(hass, entry, data, request)
