@@ -21,6 +21,12 @@ Key building blocks:
 - `test_unreachable_device.py`: a device that pushes but that Home
   Assistant cannot reach (asleep at start, on LTE). The repair issue closes
   with a push and the settings still arrive.
+- `test_sleeping_device.py`: a car whose adapter sleeps while it is parked.
+  A registration that cannot reach a device holding the settings it would
+  be given is logged at info level, without the repair issue; so is the
+  device of an entry an earlier release made (schema 1.3 and its
+  migration). Going quiet and pushing again are logged once each at info
+  level.
 - `test_push_reply.py`: settings in the push reply. The revision, when a
   body is sent, the five-minute repeat, a pinned device, the revision in a
   registration, quiet registrations after a push, diagnostics.
