@@ -29,6 +29,26 @@
       "zeroconf_confirm": {
         "title": "Discovered MeatPi device",
         "description": "Do you want to add the MeatPi device **{name}** at `{url}` to Home Assistant?"
+      },
+      "auth": {
+        "title": "Device password",
+        "description": "The MeatPi device **{name}** has its admin password switched on, so it refuses every request without it.\n\nEnter the device's admin password (the one its web interface asks for).",
+        "data": {
+          "password": "Admin password of the device"
+        },
+        "data_description": {
+          "password": "It is sent to the device once, to get a key (an app token) that Home Assistant keeps and uses from then on. The password itself is not stored."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Device password",
+        "description": "The MeatPi device **{name}** asks for its admin password: it was switched on or changed on the device, or the key Home Assistant held was revoked there. Until it is given, the data the device sends still arrives, but the control buttons, the history catch-up, the firmware update and the webhook registration do not work.\n\nEnter the device's admin password (the one its web interface asks for).",
+        "data": {
+          "password": "Admin password of the device"
+        },
+        "data_description": {
+          "password": "It is sent to the device once, to get a key (an app token) that Home Assistant keeps and uses from then on. The password itself is not stored."
+        }
       }
     },
     "abort": {
@@ -36,14 +56,19 @@
       "reconfigure_successful": "[%key:common::config_flow::abort::reconfigure_successful%]",
       "no_host": "The discovered device did not provide a usable network address.",
       "not_wican": "The discovered service is not a MeatPi device.",
-      "no_url_available": "Home Assistant has no address the device could push to. Check that Home Assistant is connected to the network, or set the Local network URL under Settings > System > Network, then retry setup."
+      "no_url_available": "Home Assistant has no address the device could push to. Check that Home Assistant is connected to the network, or set the Local network URL under Settings > System > Network, then retry setup.",
+      "reauth_successful": "Home Assistant now holds a key for this device. The device's password was not stored."
     },
     "create_entry": {
       "default": "To send events to Home Assistant, you will need to set up a webhook.\n\nOpen the device's web interface and go to *Settings → Services → Automation → Webhooks*\n\nEnable *Webhooks* and fill in the following webhook in the URL field:\n\n`{webhook_url}`\n\nHome Assistant also registers this automatically when it can reach the device. See [the documentation]({docs_url}) for further details."
     },
     "error": {
       "device_mismatch": "Device ID mismatch. Expected {expected}, got {actual}. The device may have been replaced or the configuration is pointing to a different device. Please delete and reconfigure this integration.",
-      "unknown": "Unknown error occurred"
+      "unknown": "Unknown error occurred",
+      "invalid_auth": "The device refused this password.",
+      "cannot_connect": "The device did not answer. It may be asleep or out of range: try again when it is awake.",
+      "firmware_too_old": "This firmware cannot give Home Assistant a key of its own. Update the device to 6.0.0-beta.16 or later (from its web interface), or switch its admin password off.",
+      "tokens_full": "The device already holds eight app tokens. Revoke one on the device, or change its admin password (that revokes all of them), then try again."
     }
   },
   "options": {
@@ -175,6 +200,9 @@
     },
     "gpx_no_points": {
       "message": "No GPS fix was recorded in the last {hours} hour(s). The GPS parameters are recorded with Store and forward on the device."
+    },
+    "device_auth_required": {
+      "message": "The device asks for its admin password. Open Settings > Devices & services and enter it where the MeatPi integration asks to re-authenticate."
     }
   },
   "services": {

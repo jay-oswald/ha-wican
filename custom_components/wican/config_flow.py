@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+from http import HTTPStatus
 import logging
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from homeassistant import config_entries
 from homeassistant.components import onboarding
-from homeassistant.const import CONF_HOST, CONF_WEBHOOK_ID
+from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_TOKEN, CONF_WEBHOOK_ID
 from homeassistant.core import callback
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.network import NoURLAvailableError
+from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
 import voluptuous as vol
 from yarl import URL
 
+from .api import MeatPiApiClient
 from .const import (
     CONF_DEVICE_TYPE,
     CONF_HISTORY_PREFER_LIVE,
@@ -35,13 +39,16 @@ from .const import (
     MIN_POST_INTERVAL,
 )
 from .devices import DEVICE_TYPE_GENERIC, is_known_device_type
-from .helpers import resolve_webhook_url
+from .exceptions import MeatPiApiAuthError, MeatPiApiConnectionError, MeatPiApiError
+from .helpers import async_device_token_name, resolve_webhook_url
 from .removed_webhooks import async_get_removed_webhooks
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
     from ipaddress import IPv4Address, IPv6Address
 
     from homeassistant.config_entries import ConfigFlowResult
+    from homeassistant.core import HomeAssistant
     from homeassistant.helpers.service_info.zeroconf import ZeroconfServiceInfo
 
 _LOGGER = logging.getLogger(__name__)
@@ -70,6 +77,95 @@ def _address_tokens(*values: Any) -> set[str]:
     return tokens
 
 
+# The one field of the password steps. The password is used for one request
+# to the device (it is exchanged for an app token) and is never stored.
+PASSWORD_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_PASSWORD): TextSelector(
+            TextSelectorConfig(
+                type=TextSelectorType.PASSWORD, autocomplete="current-password",
+            ),
+        ),
+    },
+)
+
+
+# Why a device that answered gave no app token: its status, the form's message.
+_TOKEN_REFUSALS: dict[int, str] = {
+    HTTPStatus.NOT_FOUND: "firmware_too_old",  # no such route before 6.0.0-beta.16
+    HTTPStatus.METHOD_NOT_ALLOWED: "firmware_too_old",
+    HTTPStatus.INSUFFICIENT_STORAGE: "tokens_full",  # all eight in use
+}
+
+
+def _device_base_urls(data: Mapping[str, Any]) -> list[str]:
+    """The addresses a device is asked at from a flow, most local first.
+
+    The addresses the entry stores for the device (the ones its webhook
+    is released at when the entry is removed): its host, its mDNS name and
+    its VPN tunnel address. Not the source address of its last push, which
+    behind a proxy or a NAT is not the device.
+    """
+    urls: list[str] = []
+    for key in (CONF_HOST, "mdns", "vpn_ip"):
+        value = data.get(key)
+        url = _format_http_url(value, None) if isinstance(value, str) else None
+        if url and url not in urls:
+            urls.append(url)
+    return urls
+
+
+async def _async_device_wants_password(
+    hass: HomeAssistant, base_urls: Iterable[str],
+) -> bool:
+    """One question while a device is added: does it ask for its admin password?
+
+    False when it does not, when it does not answer (asleep, away) and on
+    anything unexpected: the device is then added as it always was, and a
+    password it wants after all is asked for by the reauthentication flow.
+    """
+    session = async_get_clientsession(hass)
+    for base in base_urls:
+        try:
+            wanted = await MeatPiApiClient(session, base).async_auth_required()
+        except Exception:  # adding a device never fails on this question
+            _LOGGER.debug("No answer about a password from %s", base, exc_info=True)
+            continue
+        if wanted is not None:
+            return wanted
+    return False
+
+
+async def _async_exchange_password(
+    hass: HomeAssistant, base_urls: Iterable[str], password: str,
+) -> tuple[str | None, str | None]:
+    """Exchange a device's admin password for an app token: (token, error).
+
+    ``error`` is the key of the message for the form, None when the step is
+    done. A token of None with no error: the device says its admin password
+    is off, so it needs no token. The password goes to the device in this
+    one request and is neither stored nor logged.
+    """
+    session = async_get_clientsession(hass)
+    name = await async_device_token_name(hass)
+    for base in base_urls:
+        try:
+            token = await MeatPiApiClient(session, base).async_create_token(
+                password, name,
+            )
+        except MeatPiApiConnectionError:
+            continue  # another address of the device may answer
+        except MeatPiApiAuthError:
+            return None, "invalid_auth"
+        except MeatPiApiError as err:
+            if err.status == HTTPStatus.CONFLICT:
+                return None, None  # the admin password is off
+            _LOGGER.debug("The device at %s gave no app token: %s", base, err)
+            return None, _TOKEN_REFUSALS.get(err.status or 0, "unknown")
+        return token, None
+    return None, "cannot_connect"
+
+
 class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a config flow for MeatPi device discovery via Zeroconf."""
 
@@ -83,6 +179,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self.discovered_name: str | None = None
         self.discovered_unique_id: str | None = None
         self.discovered_device_type: str | None = None
+        # An entry that waits for the device's admin password (step auth).
+        self._pending_title = "MeatPi device"
+        self._pending_data: dict[str, Any] = {}
 
     def _entry_matching_address(
         self, tokens: set[str],
@@ -195,14 +294,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if host:
                 entry_data["host"] = _format_http_url(host, None) or host
 
-            return self.async_create_entry(
-                title=title,
-                data=entry_data,
-                description_placeholders={
-                    "webhook_url": webhook_url,
-                    "docs_url": "https://github.com/meatpiHQ/wican-fw",
-                },
-            )
+            return await self._async_create_or_ask_password(title, entry_data)
 
         data_schema = vol.Schema(
             {
@@ -339,9 +431,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except NoURLAvailableError:
                 return self.async_abort(reason="no_url_available")
 
-            return self.async_create_entry(
-                title=self.discovered_name or "MeatPi device",
-                data={
+            return await self._async_create_or_ask_password(
+                self.discovered_name or "MeatPi device",
+                {
                     k: v
                     for k, v in {
                         "mdns": self.discovered_mdns,
@@ -354,11 +446,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     }.items()
                     if v
                 },
-                description=None,
-                description_placeholders={
-                    "webhook_url": webhook_url,
-                    "docs_url": "https://github.com/meatpiHQ/wican-fw",
-                },
+                # Nobody is there to type a password during onboarding:
+                # the reauthentication flow asks for it afterwards.
+                may_ask=onboarding.async_is_onboarded(self.hass),
             )
 
         # Show confirmation dialog for established systems
@@ -368,6 +458,96 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 "name": self.discovered_name or "MeatPi device",
                 "url": self.discovered_mdns or self.discovered_host or "Unknown",
             },
+        )
+
+    def _async_create_device_entry(
+        self, title: str, data: dict[str, Any],
+    ) -> ConfigFlowResult:
+        """Create the entry of a device and show its webhook address."""
+        return self.async_create_entry(
+            title=title,
+            data=data,
+            description_placeholders={
+                "webhook_url": data["webhook_url"],
+                "docs_url": "https://github.com/meatpiHQ/wican-fw",
+            },
+        )
+
+    async def _async_create_or_ask_password(
+        self, title: str, data: dict[str, Any], *, may_ask: bool = True,
+    ) -> ConfigFlowResult:
+        """Create the entry, after the password step for a device that asks.
+
+        A device with its admin password on refuses every request Home
+        Assistant makes (the webhook registration first of all), so the
+        password is asked for before the entry exists. One request finds
+        out; a device that does not answer is added as it always was.
+        """
+        if may_ask and await _async_device_wants_password(
+            self.hass, _device_base_urls(data),
+        ):
+            self._pending_title = title
+            self._pending_data = data
+            return await self.async_step_auth()
+        return self._async_create_device_entry(title, data)
+
+    async def async_step_auth(
+        self, user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Ask for the admin password of a device that is being added."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            token, error = await _async_exchange_password(
+                self.hass,
+                _device_base_urls(self._pending_data),
+                user_input[CONF_PASSWORD],
+            )
+            if error is None:
+                data = dict(self._pending_data)
+                if token is not None:
+                    data[CONF_TOKEN] = token
+                return self._async_create_device_entry(self._pending_title, data)
+            errors["base"] = error
+        return self.async_show_form(
+            step_id="auth",
+            data_schema=PASSWORD_SCHEMA,
+            errors=errors,
+            description_placeholders={"name": self._pending_title},
+        )
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any],  # noqa: ARG002  (Home Assistant's signature)
+    ) -> ConfigFlowResult:
+        """The device answered 401: it asks for its admin password."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """Exchange the admin password for an app token and keep the token."""
+        entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            token, error = await _async_exchange_password(
+                self.hass, _device_base_urls(entry.data), user_input[CONF_PASSWORD],
+            )
+            if error is None:
+                # A device whose password is off needs no token: a stored
+                # one is dropped with it.
+                data = {k: v for k, v in entry.data.items() if k != CONF_TOKEN}
+                if token is not None:
+                    data[CONF_TOKEN] = token
+                # Scheduled explicitly: async_update_reload_and_abort is not
+                # allowed for entries that keep an update listener.
+                self.hass.config_entries.async_update_entry(entry, data=data)
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
+                return self.async_abort(reason="reauth_successful")
+            errors["base"] = error
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=PASSWORD_SCHEMA,
+            errors=errors,
+            description_placeholders={"name": entry.title},
         )
 
     async def async_step_reconfigure(

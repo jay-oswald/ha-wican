@@ -81,6 +81,11 @@ class MeatPiRuntimeData:
     # that was asleep at setup still gains its control entities later.
     probe_successful: bool = False
     last_probe_retry: float = 0.0
+    # The device answered 401: it asks for its admin password, or refused
+    # the stored app token. Set until a probe is answered again or the
+    # entry is reloaded with a new token; no registration and no history
+    # catch-up is tried meanwhile (helpers.note_device_auth_required).
+    auth_required: bool = False
     # History backfill (see history.py): run coalescing + rate limiting,
     # and the last run's counters for diagnostics.
     history_sync_running: bool = False

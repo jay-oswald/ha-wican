@@ -77,6 +77,18 @@ API_RTC_SYNC_PATH = "/api/rtc/sync"
 API_PROBE_TIMEOUT = 10  # seconds per probe request
 API_REQUEST_TIMEOUT = 35  # seconds; /api/rtc/sync may block up to ~32 s
 
+# The device's admin password (firmware 6.0.0-beta.16, GitHub issue #1106).
+# With it on, every request to the device needs the password or an app
+# token. Home Assistant never keeps the password: it exchanges it once for
+# an app token the device hands out (POST /api/auth/token), keeps that in
+# the config entry (CONF_TOKEN) and sends it with every request.
+API_AUTH_TOKEN_PATH = "/api/auth/token"  # noqa: S105  (a route, not a secret)
+AUTH_TOKEN_NAME_PREFIX = "Home Assistant"  # noqa: S105  (a label, not a secret)
+AUTH_TOKEN_MAX_LENGTH = 128  # the longest app token taken from a device
+AUTH_FIRMWARE_MIN = "6.0.0-beta.16"  # the first firmware with app tokens
+# One request while a device is added: does it ask for a password?
+AUTH_PREFLIGHT_TIMEOUT = 5  # seconds
+
 # Bounds on device API responses. A healthy device is far below these; a
 # glitching or hostile one must not be able to balloon memory or the
 # capability set.

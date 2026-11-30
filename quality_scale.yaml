@@ -171,8 +171,9 @@ gold:
       evidence: "Entities inherit availability from CoordinatorEntity"
       
     - requirement: "Reauthentication flow (if authentication needed)"
-      status: not_applicable
-      notes: "Integration uses webhooks, no authentication required"
+      status: compliant
+      notes: "A device with its admin password on (firmware V6) answers 401; the flow exchanges the password for an app token and stores the token only"
+      evidence: "custom_components/wican/config_flow.py:async_step_reauth_confirm, tests/test_device_auth.py"
       
     - requirement: "Documentation (README, setup guide)"
       status: compliant

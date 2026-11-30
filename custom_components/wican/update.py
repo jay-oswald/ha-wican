@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from http import HTTPStatus
 import logging
 import secrets
 from typing import TYPE_CHECKING, Any, cast
@@ -37,6 +38,7 @@ from .exceptions import (
     FirmwareVersionNotFoundError,
 )
 from .github_releases import hardware_stream, release_matches_stream
+from .helpers import device_auth_headers, note_device_auth_required
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -47,6 +49,14 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 PARALLEL_UPDATES = 1  # Only one update at a time
+
+
+class _DeviceAuthRequiredError(FirmwareUploadError):
+    """The device answered an upload with 401: it asks for its admin password.
+
+    Not an aiohttp error on purpose: the fallbacks of the upload (the
+    legacy route, the fixed-length body) catch those and try on.
+    """
 
 
 def _tag_version(release: dict[str, Any] | None) -> str:
@@ -243,6 +253,17 @@ class MeatPiUpdateEntity(MeatPiEntity, UpdateEntity):
                 translation_key="firmware_download_failed",
                 translation_placeholders={"error": str(err)},
             ) from err
+        except _DeviceAuthRequiredError as err:
+            # No traceback: the device is fine, it asks for its password.
+            _LOGGER.warning(
+                "Firmware update of %s not started: the device asks for its "
+                "admin password",
+                self.config_entry.title,
+            )
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="device_auth_required",
+            ) from err
         except FirmwareUploadError as err:
             _LOGGER.exception("Firmware update failed")
             raise HomeAssistantError(
@@ -434,6 +455,36 @@ class MeatPiUpdateEntity(MeatPiEntity, UpdateEntity):
             )
             return firmware_data, firmware_filename
 
+    async def _async_post_to_device(
+        self,
+        session: aiohttp.ClientSession,
+        url: str,
+        *,
+        data: Any,
+        headers: dict[str, str],
+    ) -> aiohttp.ClientResponse:
+        """One upload request to the device, with the entry's app token.
+
+        The token goes on this request to the device only, never on the
+        session. An error status raises as ``raise_for_status()`` does,
+        but for a 401: the device asks for its admin password, so the user
+        is asked for it (the reauthentication flow) and the upload ends
+        here. Until 2026-11-29 the 401 of the V6 route was taken for "no
+        such route": the legacy route was tried, was refused the same way,
+        and the update failed with a general message (issue #1106).
+        """
+        response = await session.post(
+            url,
+            data=data,
+            headers={**headers, **device_auth_headers(self.config_entry)},
+        )
+        if response.status == HTTPStatus.UNAUTHORIZED:
+            await response.read()  # the connection goes back to the pool
+            note_device_auth_required(self.hass, self.config_entry)
+            raise _DeviceAuthRequiredError("The device asks for its admin password")
+        response.raise_for_status()
+        return response
+
     async def _upload_firmware_to_device(self, firmware_data: bytes, firmware_filename: str) -> None:
         """Upload firmware to device OTA endpoint.
 
@@ -476,12 +527,12 @@ class MeatPiUpdateEntity(MeatPiEntity, UpdateEntity):
         )
         try:
             async with asyncio.timeout(FIRMWARE_UPLOAD_TIMEOUT):
-                response = await session.post(
+                response = await self._async_post_to_device(
+                    session,
                     v6_url,
                     data=firmware_data,
                     headers={"Content-Type": "application/octet-stream"},
                 )
-                response.raise_for_status()
                 await response.read()
         except (TimeoutError, aiohttp.ClientError) as err:
             # Migration bridge: pre-v5 firmware only serves the legacy
@@ -511,7 +562,8 @@ class MeatPiUpdateEntity(MeatPiEntity, UpdateEntity):
                         content_type="application/octet-stream",
                     )
 
-                    response = await session.post(
+                    response = await self._async_post_to_device(
+                        session,
                         url,
                         data=form_data,
                         headers={
@@ -519,7 +571,6 @@ class MeatPiUpdateEntity(MeatPiEntity, UpdateEntity):
                             "Connection": "keep-alive",
                         },
                     )
-                    response.raise_for_status()
                     await response.text()
             except (TimeoutError, aiohttp.ClientError) as err:
                 # Attempt 2: fallback to fixed Content-Length multipart body.
@@ -546,7 +597,8 @@ class MeatPiUpdateEntity(MeatPiEntity, UpdateEntity):
                 )
 
                 async with asyncio.timeout(FIRMWARE_UPLOAD_TIMEOUT):
-                    response = await session.post(
+                    response = await self._async_post_to_device(
+                        session,
                         url,
                         data=body,
                         headers={
@@ -556,7 +608,6 @@ class MeatPiUpdateEntity(MeatPiEntity, UpdateEntity):
                             "Content-Length": str(len(body)),
                         },
                     )
-                    response.raise_for_status()
                     await response.text()
 
             _LOGGER.info("Firmware uploaded successfully to device")

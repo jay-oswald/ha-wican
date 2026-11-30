@@ -21,11 +21,12 @@ from __future__ import annotations
 
 from datetime import timedelta
 import json
+import secrets
 from typing import Any
 from unittest.mock import patch
 
 import aiohttp
-from homeassistant.const import CONF_WEBHOOK_ID
+from homeassistant.const import CONF_TOKEN, CONF_WEBHOOK_ID
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.test_util.aiohttp import (
@@ -362,6 +363,15 @@ class SimulatedDeviceApi:
       error      HTTP 500 on every request
       garbage    HTTP 200 with a non-JSON body
       html       HTTP 200 with an HTML page (very old firmware's catch-all UI)
+
+    The admin password (firmware 6.0.0-beta.16, GitHub issue #1106):
+    :attr:`password` set makes the device ask for it. Every request must
+    then carry the password or an app token as ``Authorization: Bearer``,
+    and gets the firmware's 401 otherwise. ``/api/auth/token`` hands out
+    app tokens (:attr:`tokens`, by name) to a request that carries the
+    password itself; :attr:`token_routes` False is a firmware before that
+    route. :attr:`auth_seen` keeps the Authorization header of every
+    request, in order.
     """
 
     def __init__(
@@ -414,6 +424,18 @@ class SimulatedDeviceApi:
         # the keyword arguments of the mock response served instead of
         # the firmware's own answer.
         self.webhook_answers: dict[str, dict[str, Any]] = {}
+        # The admin password: None = off (an open device, as before).
+        self.password: str | None = None
+        self.tokens: dict[str, str] = {}  # name -> app token
+        self.token_routes = True
+        self.token_cap = 8
+        # (method, path, Authorization header or None) of every request.
+        self.auth_seen: list[tuple[str, str, str | None]] = []
+        # The status the firmware upload routes answer with, and a V6
+        # upload route whose connection breaks (the legacy route is then
+        # tried, as for a firmware that has no V6 route).
+        self.ota_status = 200
+        self.ota_drop_v6 = False
         self._aioclient_mock = aioclient_mock
 
         for base in base_urls:
@@ -435,6 +457,11 @@ class SimulatedDeviceApi:
             ("get", "/api/logger/gpx"),
             ("get", "/api/fs/list"),
             ("get", "/api/fs/download"),
+            ("post", "/api/auth/token"),
+            ("delete", "/api/auth/token"),
+            ("get", "/api/auth/tokens"),
+            ("post", "/api/ota/upload"),
+            ("post", "/upload/ota.bin"),
         ):
             getattr(self._aioclient_mock, method)(
                 str(base_url.with_path(path)), side_effect=self._respond,
@@ -457,6 +484,19 @@ class SimulatedDeviceApi:
     def probe_calls(self) -> int:
         return self.count("GET", "/api/status")
 
+    def authorization_of(self, method: str, path: str) -> list[str | None]:
+        """The Authorization header of every request to one route, in order."""
+        return [
+            header
+            for verb, route, header in self.auth_seen
+            if (verb, route) == (method.upper(), path)
+        ]
+
+    def change_password(self, password: str | None) -> None:
+        """Change the admin password on the device: every app token dies."""
+        self.password = password
+        self.tokens.clear()
+
     # -- behavior ------------------------------------------------------------
 
     async def _respond(
@@ -468,11 +508,47 @@ class SimulatedDeviceApi:
                 f"simulated: {url.host} unreachable",
             )
         self.calls.append((method.upper(), url.path))
+        # The mocker notes a request (its headers too) before it asks for
+        # the answer: its last note is this request.
+        sent = self._aioclient_mock.mock_calls[-1][3] or {}
+        authorization = sent.get("Authorization")
+        self.auth_seen.append((method.upper(), url.path, authorization))
 
+        odd = self._mode_answer(method, url)
+        if odd is not None:
+            return odd
+
+        secret = (
+            authorization.removeprefix("Bearer ")
+            if isinstance(authorization, str) and authorization.startswith("Bearer ")
+            else None
+        )
+        if self.password is not None and not self._knows(secret):
+            # the firmware's answer to a request without the password
+            return AiohttpClientMockResponse(
+                method,
+                url,
+                status=401,
+                json={"error": "password required"},
+                headers={"WWW-Authenticate": 'Basic realm="WiCAN"'},
+            )
+        if url.path in ("/api/auth/token", "/api/auth/tokens"):
+            return self._auth(method, url, data, secret)
+        if url.path in ("/api/ota/upload", "/upload/ota.bin"):
+            return self._json(method, url, {"ok": True}, status=self.ota_status)
+
+        if self.firmware is not None and url.path == "/api/webhook":
+            return self._webhook(self.firmware, method, url, data)
+        return self._route(method, url)
+
+    def _mode_answer(self, method: str, url: URL) -> AiohttpClientMockResponse | None:
+        """What a failure mode makes of a request; None for a device that works."""
         if self.mode == "offline":
             raise aiohttp.ClientConnectionError("simulated: device offline")
         if self.mode == "timeout":
             raise TimeoutError("simulated: request timed out")
+        if self.ota_drop_v6 and url.path == "/api/ota/upload":
+            raise aiohttp.ClientConnectionError("simulated: the upload broke off")
         if self.mode == "forbidden":
             return self._json(
                 method, url, {"error": "configuration disabled on this network"},
@@ -489,10 +565,76 @@ class SimulatedDeviceApi:
                 method, url, text="<html>device ui</html>",
                 headers={"Content-Type": "text/html"},
             )
+        return None
 
-        if self.firmware is not None and url.path == "/api/webhook":
-            return self._webhook(self.firmware, method, url, data)
-        return self._route(method, url)
+    def _knows(self, secret: str | None) -> bool:
+        """The secret is the admin password or one of the app tokens."""
+        return secret is not None and (
+            secret == self.password or secret in self.tokens.values()
+        )
+
+    def _auth(
+        self, method: str, url: URL, data: Any, secret: str | None,
+    ) -> AiohttpClientMockResponse:
+        """Serve the app token routes as firmware 6.0.0-beta.16 does."""
+        if not self.token_routes:
+            return self._json(method, url, {"error": "not found"}, status=404)
+        by_token = secret is not None and secret in self.tokens.values()
+        if url.path == "/api/auth/tokens":
+            return self._json(
+                method,
+                url,
+                {
+                    "auth_enabled": self.password is not None,
+                    "cap": self.token_cap,
+                    "tokens": [
+                        {"name": name, "created": 1795930000, "uses": 0}
+                        for name in self.tokens
+                    ],
+                },
+            )
+        if method.upper() == "DELETE":
+            return self._token_revoke(method, url, secret if by_token else None)
+        return self._token_create(method, url, data, by_token=by_token)
+
+    def _token_revoke(
+        self, method: str, url: URL, token: str | None,
+    ) -> AiohttpClientMockResponse:
+        """DELETE /api/auth/token: with the password, or by the token itself."""
+        name = url.query.get("name", "")
+        if name not in self.tokens:
+            return self._json(method, url, {"error": "no such token"}, status=404)
+        if token is not None and self.tokens[name] != token:
+            return self._json(method, url, {"error": "another token"}, status=403)
+        del self.tokens[name]
+        return self._json(method, url, {"ok": True})
+
+    def _token_create(
+        self, method: str, url: URL, data: Any, *, by_token: bool,
+    ) -> AiohttpClientMockResponse:
+        """POST /api/auth/token: a token for the request that carries the password."""
+        if self.password is None:
+            return self._json(
+                method, url, {"error": "the admin password is off"}, status=409,
+            )
+        if by_token:
+            return self._json(
+                method, url, {"error": "the admin password is needed"}, status=403,
+            )
+        name = data.get("name") if isinstance(data, dict) else None
+        if (
+            not isinstance(name, str)
+            or not 1 <= len(name) <= 31
+            or not name.isascii()
+            or not name.isprintable()
+            or '"' in name
+            or chr(92) in name
+        ):
+            return self._json(method, url, {"error": "name"}, status=400)
+        if name not in self.tokens and len(self.tokens) >= self.token_cap:
+            return self._json(method, url, {"error": "all tokens in use"}, status=507)
+        self.tokens[name] = f"wct_{secrets.token_hex(16)}"
+        return self._json(method, url, {"name": name, "token": self.tokens[name]})
 
     def _webhook(
         self,
@@ -782,6 +924,7 @@ class MeatPiDeviceSimulator:
         device_type: str | None = None,
         real_registration: bool = False,
         minor_version: int = 3,
+        token: str | None = None,
     ) -> MockConfigEntry:
         """Create the config entry and set up the integration.
 
@@ -796,6 +939,9 @@ class MeatPiDeviceSimulator:
         ``real_registration`` lets the integration's own registration run
         against the simulated device API (:meth:`attach_api` first) instead
         of a stub that returns ``register_result``.
+
+        ``token`` is an app token the entry already holds (a device with an
+        admin password that Home Assistant was given a token for).
         """
         data: dict[str, Any] = {
             CONF_WEBHOOK_ID: self.webhook_id,
@@ -811,6 +957,8 @@ class MeatPiDeviceSimulator:
         }
         if device_type is not None:
             data["device_type"] = device_type
+        if token is not None:
+            data[CONF_TOKEN] = token
         if store_device_id and self.device_id:
             data["device_id"] = self.device_id
 

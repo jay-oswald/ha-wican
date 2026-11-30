@@ -30,6 +30,13 @@ Key building blocks:
 - `test_push_reply.py`: settings in the push reply. The revision, when a
   body is sent, the five-minute repeat, a pinned device, the revision in a
   registration, quiet registrations after a push, diagnostics.
+- `test_device_auth.py`: a device with its admin password on (firmware
+  6.0.0-beta.16, GitHub issue #1106). The simulator's password mode
+  (`SimulatedDeviceApi.password`, its app tokens and `auth_seen`, the
+  Authorization header of every request): a 401 is not legacy firmware, the
+  reauthentication flow, the password exchanged for an app token and never
+  stored, the token on every request to the device and on none to GitHub, a
+  refused token, the removal.
 - `test_device_simulation.py` / `test_device_chaos.py` /
   `test_hardening.py` — the hardened-telemetry and failure-injection
   suites.

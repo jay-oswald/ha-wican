@@ -25,6 +25,7 @@ from aiohttp import ClientError
 from yarl import URL
 
 from .const import (
+    API_AUTH_TOKEN_PATH,
     API_LEVEL_LEGACY,
     API_LEVEL_V6,
     API_PROBE_TIMEOUT,
@@ -33,6 +34,8 @@ from .const import (
     API_RTC_SYNC_PATH,
     API_SETTINGS_PATH,
     API_STATUS_PATH,
+    AUTH_PREFLIGHT_TIMEOUT,
+    AUTH_TOKEN_MAX_LENGTH,
     FS_DOWNLOAD_PATH,
     FS_LIST_PATH,
     GPX_PAGE_BYTES,
@@ -46,7 +49,7 @@ from .const import (
     MAX_API_COMPONENTS,
     MAX_API_RESPONSE_BYTES,
 )
-from .exceptions import MeatPiApiConnectionError, MeatPiApiError
+from .exceptions import MeatPiApiAuthError, MeatPiApiConnectionError, MeatPiApiError
 from .helpers import async_read_capped
 
 if TYPE_CHECKING:
@@ -102,6 +105,15 @@ class DeviceCapabilities:
 LEGACY_CAPABILITIES = DeviceCapabilities()
 
 
+def bearer_headers(secret: str | None) -> dict[str, str]:
+    """The header that carries a device's app token (or password).
+
+    Empty without a secret. It is put on single requests to the device's
+    own addresses, never on the session: the session also talks to GitHub.
+    """
+    return {"Authorization": f"Bearer {secret}"} if secret else {}
+
+
 class MeatPiApiClient:
     """Minimal async client for the MeatPi device HTTP API.
 
@@ -110,10 +122,22 @@ class MeatPiApiClient:
     failure so callers have exactly one error surface to handle.
     """
 
-    def __init__(self, session: ClientSession, base_url: str) -> None:
-        """Initialize the client against a device base URL (http://host[:port])."""
+    def __init__(
+        self,
+        session: ClientSession,
+        base_url: str,
+        *,
+        token: str | None = None,
+    ) -> None:
+        """Initialize the client against a device base URL (http://host[:port]).
+
+        ``token`` is the app token of a device with an admin password: it
+        goes with every request of this client, to this device only (the
+        session is Home Assistant's shared one and stays without it).
+        """
         self._session = session
         self._base = URL(base_url)
+        self._token = token
 
     @property
     def base_url(self) -> str:
@@ -128,18 +152,32 @@ class MeatPiApiClient:
         params: dict[str, str] | None = None,
         request_timeout: float = API_REQUEST_TIMEOUT,
         max_bytes: int = MAX_API_RESPONSE_BYTES,
+        secret: str | None = None,
+        json_body: Mapping[str, Any] | None = None,
     ) -> tuple[str, Mapping[str, str]]:
         """Perform one API request; return the body text and headers.
 
-        Raises MeatPiApiConnectionError on transport failures/timeouts and
-        MeatPiApiError (with ``status``) on HTTP-level errors.
+        ``secret`` replaces the client's app token for this one request
+        (the admin password, when a token is asked for).
+
+        Raises MeatPiApiConnectionError on transport failures/timeouts,
+        MeatPiApiAuthError on a 401 (the device asks for its password or
+        refused the token) and MeatPiApiError (with ``status``) on every
+        other HTTP-level error.
         """
         url = self._base.with_path(path)
         if params:
             url = url.with_query(params)
+        # Only what this request needs: an open device is asked exactly as
+        # it always was.
+        extra: dict[str, Any] = {}
+        if headers := bearer_headers(secret or self._token):
+            extra["headers"] = headers
+        if json_body is not None:
+            extra["json"] = dict(json_body)
         try:
             async with asyncio.timeout(request_timeout):
-                response = await self._session.request(method, url)
+                response = await self._session.request(method, url, **extra)
                 # A glitching or hostile device must not be able to balloon
                 # memory with a giant body: an honest declared length is
                 # refused before any read, and a chunked body (no length)
@@ -151,6 +189,12 @@ class MeatPiApiClient:
                         f"(> {max_bytes} bytes)",
                     )
                 text = raw.decode("utf-8", errors="replace")
+                if response.status == HTTPStatus.UNAUTHORIZED:
+                    raise MeatPiApiAuthError(
+                        f"Device API {method} {path}: the device asks for its "
+                        "admin password (HTTP 401)",
+                        status=response.status,
+                    )
                 if response.status >= 400:
                     raise MeatPiApiError(
                         f"Device API {method} {path} failed with "
@@ -199,7 +243,15 @@ class MeatPiApiClient:
         offline, mid-reboot) — the caller keeps its last-known capabilities.
         A reachable device that answers anything other than the V6 shape
         (HTTP error, HTML page, legacy JSON) is a *positive* legacy signal
-        and yields legacy capabilities. Never raises.
+        and yields legacy capabilities.
+
+        One answer is neither: a 401. Only firmware V6 has the admin
+        password, so the device is V6 and reachable, and it wants its
+        password or refused the app token. That raises MeatPiApiAuthError
+        (the caller keeps its last-known capabilities and asks the user).
+        Until 2026-11-29 it was read as legacy firmware, which took the
+        control entities and the history catch-up away without a word
+        (GitHub issue #1106). Nothing else is raised.
         """
         try:
             status = await self._request(
@@ -210,6 +262,12 @@ class MeatPiApiClient:
                 "Capability probe of %s: device unreachable (%s)", self._base, err,
             )
             return None
+        except MeatPiApiAuthError:
+            _LOGGER.debug(
+                "Capability probe of %s: the device asks for its password",
+                self._base,
+            )
+            raise
         except MeatPiApiError as err:
             _LOGGER.debug("Capability probe of %s: no HTTP API (%s)", self._base, err)
             return LEGACY_CAPABILITIES
@@ -235,6 +293,8 @@ class MeatPiApiClient:
                 err,
             )
             return None
+        except MeatPiApiAuthError:
+            raise  # the password was switched on between the two requests
         except MeatPiApiError as err:
             # Still a V6 device; component-gated entities just stay absent.
             _LOGGER.debug(
@@ -285,6 +345,66 @@ class MeatPiApiClient:
             ):
                 names.add(name)
         return frozenset(names)
+
+    async def async_auth_required(self) -> bool | None:
+        """Ask once whether the device wants its admin password.
+
+        One ``GET /api/status`` without any secret, for the moment a device
+        is added. True: it answered 401. False: it answered anything else.
+        None: it did not answer (asleep, away, a wrong address).
+        """
+        try:
+            await self._request_text(
+                "GET", API_STATUS_PATH, request_timeout=AUTH_PREFLIGHT_TIMEOUT,
+            )
+        except MeatPiApiAuthError:
+            return True
+        except MeatPiApiConnectionError:
+            return None
+        except MeatPiApiError:
+            return False
+        return False
+
+    async def async_create_token(self, password: str, name: str) -> str:
+        """Exchange the admin password for an app token (POST /api/auth/token).
+
+        The password goes to the device with this one request and is not
+        kept. The device answers with the token once; the same ``name``
+        again replaces that name's token. Raises MeatPiApiAuthError for a
+        wrong password and MeatPiApiError with the status for every other
+        refusal: 404 or 405 (a firmware before 6.0.0-beta.16), 409 (the
+        admin password is off: no token is needed), 507 (all tokens of the
+        device are in use).
+        """
+        text, _ = await self._request_text(
+            "POST",
+            API_AUTH_TOKEN_PATH,
+            request_timeout=API_PROBE_TIMEOUT,
+            secret=password,
+            json_body={"name": name},
+        )
+        try:
+            body = json.loads(text)
+        except ValueError:
+            body = None
+        token = body.get("token") if isinstance(body, dict) else None
+        if not isinstance(token, str) or not 0 < len(token) <= AUTH_TOKEN_MAX_LENGTH:
+            raise MeatPiApiError(
+                f"Device API POST {API_AUTH_TOKEN_PATH}: no token in the answer",
+            )
+        return token
+
+    async def async_revoke_token(self, name: str) -> None:
+        """Give an app token back (DELETE /api/auth/token?name=...).
+
+        The device takes this from the token of that name itself.
+        """
+        await self._request_text(
+            "DELETE",
+            API_AUTH_TOKEN_PATH,
+            params={"name": name},
+            request_timeout=API_PROBE_TIMEOUT,
+        )
 
     async def async_restart(self) -> None:
         """Reboot the device (POST /api/restart)."""

@@ -8,16 +8,95 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components import webhook
+from homeassistant.const import CONF_TOKEN
+from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import instance_id
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.util.network import is_loopback
 from yarl import URL
 
+from .const import AUTH_TOKEN_NAME_PREFIX, DOMAIN
+from .exceptions import MeatPiApiAuthError
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
+
+
+# ---- the device's admin password (GitHub issue #1106) ---------------------
+
+
+def device_auth_headers(entry: ConfigEntry[Any]) -> dict[str, str]:
+    """The headers that carry this entry's app token to its device.
+
+    Empty for a device without an admin password (no token stored). Every
+    request to the device that does not go through MeatPiApiClient takes
+    them: the webhook registration, the release of a removed entry's
+    webhook, a firmware upload. They belong on those single requests only:
+    the session is Home Assistant's shared one, and a token put on the
+    session would travel to GitHub with the next release check.
+    """
+    token = entry.data.get(CONF_TOKEN)
+    if isinstance(token, str) and token:
+        return {"Authorization": f"Bearer {token}"}
+    return {}
+
+
+async def async_device_token_name(hass: HomeAssistant) -> str:
+    """The name this Home Assistant asks a device to keep its app token under.
+
+    It carries the start of this instance's id: two Home Assistants on one
+    device get a token each, and one that asks again replaces its own.
+    """
+    return f"{AUTH_TOKEN_NAME_PREFIX} {(await instance_id.async_get(hass))[:8]}"
+
+
+@callback
+def note_device_auth_required(hass: HomeAssistant, entry: ConfigEntry[Any]) -> None:
+    """The device answered 401: ask the user for its admin password.
+
+    Starts Home Assistant's reauthentication flow for the entry (once: a
+    flow that is already open stays the only one) and marks the runtime,
+    so that nothing goes on asking a device that refuses. Never the repair
+    issue of a device that cannot be reached: this one answers.
+    """
+    runtime = getattr(entry, "runtime_data", None)
+    if runtime is not None and not runtime.auth_required:
+        runtime.auth_required = True
+        _LOGGER.warning(
+            "%s asks for its admin password%s: Home Assistant cannot use its "
+            "API until it is given under Settings > Devices & services",
+            entry.title,
+            " and refused the stored app token" if entry.data.get(CONF_TOKEN) else "",
+        )
+    entry.async_start_reauth(hass)
+
+
+def api_command_error(
+    hass: HomeAssistant, entry: ConfigEntry[Any], err: Exception,
+) -> HomeAssistantError:
+    """The error a command to the device ends with (a button, a service).
+
+    A 401 is told apart: the device asks for its admin password, or the
+    app token is no longer valid. The user is asked for the password, and
+    the message says so where it said "the command failed" before.
+    """
+    if isinstance(err, MeatPiApiAuthError):
+        note_device_auth_required(hass, entry)
+        return HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="device_auth_required",
+        )
+    return HomeAssistantError(
+        translation_domain=DOMAIN,
+        translation_key="api_command_failed",
+        translation_placeholders={"error": str(err)},
+    )
 
 # Chunk size for capped body reads; small enough that the cap overshoots
 # by at most one chunk, large enough not to slow normal bodies down.

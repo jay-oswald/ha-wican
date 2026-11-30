@@ -222,6 +222,35 @@ Assistant answers over HTTPS only, so every webhook URL is an https one:
   (for example the NGINX Home Assistant SSL proxy add-on). Otherwise a repair
   issue tells you that the device cannot deliver its data.
 
+### A device with an admin password
+Firmware V6 has an optional admin password (set in the device's web
+interface). With it on, the device refuses every request without it: the
+webhook registration, the control buttons, the history catch-up, the GPS
+track and a firmware update from Home Assistant. The data the device sends
+by itself still arrives.
+
+Home Assistant asks for that password once and does not store it:
+
+- When a device is added, Home Assistant asks it whether it wants a password
+  and shows a **Device password** step when it does.
+- When a device that is already set up starts to ask (the password was switched
+  on or changed, or Home Assistant's key was revoked on the device), the
+  integration asks to re-authenticate under *Settings > Devices & services*.
+  Open that prompt and enter the password.
+
+The password is sent to the device once, in exchange for an **app token**: a
+key the device makes for this Home Assistant (named `Home Assistant` plus the
+start of this installation's id). Home Assistant keeps the token and sends it
+with every request to the device, and to the device only. A token can be
+revoked on the device, and changing the admin password revokes all tokens:
+Home Assistant then asks for the password again. Removing the device
+from Home Assistant gives the token back when the device can be reached.
+
+This needs firmware **6.0.0-beta.16** or later. An older V6 firmware has the
+password but no app tokens: update it from its web interface, or switch the
+password off. The link between Home Assistant and the device is plain http on
+the local network, as the device's own web interface is.
+
 ## Store and forward (history catch-up for offline drives)
 
 A vehicle spends most of its life away from your WiFi. With **Store and
@@ -522,6 +551,8 @@ is a name the certificate does not carry; the device log then shows
 1. Confirm Home Assistant can reach the device on the local network.
 2. Ensure the device is awake and not mid-update.
 3. Retry from the Firmware update entity; check the logs for the specific error.
+4. "The device asks for its admin password": see
+   [A device with an admin password](#a-device-with-an-admin-password).
 
 ### Entities are not updated after changing the car configuration on the device
 The integration creates entities from the device's PID configuration. After

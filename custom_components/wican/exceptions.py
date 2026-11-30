@@ -49,6 +49,15 @@ class MeatPiApiConnectionError(MeatPiApiError):
     """
 
 
+class MeatPiApiAuthError(MeatPiApiError):
+    """The device asks for its admin password, or refused the app token (HTTP 401).
+
+    A device with the admin password on answers 401 to every request that
+    carries neither the password nor a valid app token. It is reachable and
+    it is firmware V6: not a legacy device, and not one that is away.
+    """
+
+
 class MeatPiFirmwareError(MeatPiError):
     """Base exception for firmware update errors."""
 

@@ -23,6 +23,7 @@ from .catalog import async_refresh_device_catalog
 from .const import DOMAIN, SIGNAL_CAPABILITIES_UPDATED
 from .entity import MeatPiEntity
 from .exceptions import MeatPiApiConnectionError, MeatPiApiError
+from .helpers import api_command_error
 from .param_loader import async_force_params_refresh
 
 if TYPE_CHECKING:
@@ -257,8 +258,6 @@ class MeatPiButtonEntity(MeatPiEntity, ButtonEntity):
                 translation_placeholders={"error": str(err)},
             ) from err
         except MeatPiApiError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="api_command_failed",
-                translation_placeholders={"error": str(err)},
-            ) from err
+            # A 401 among them: the device asks for its admin password,
+            # or its app token is no longer valid (the user is asked).
+            raise api_command_error(self.hass, self.config_entry, err) from err

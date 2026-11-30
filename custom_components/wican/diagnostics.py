@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.diagnostics import async_redact_data
-from homeassistant.const import CONF_WEBHOOK_ID
+from homeassistant.const import CONF_TOKEN, CONF_WEBHOOK_ID
 from homeassistant.helpers import entity_registry as er
 
 from .const import CONF_READS_PUSH_REPLY
@@ -16,8 +16,9 @@ if TYPE_CHECKING:
     from . import MeatPiConfigEntry
 
 # webhook_url embeds the webhook secret in its path; vpn_ip can be a
-# publicly routable address for the device.
-TO_REDACT = {CONF_WEBHOOK_ID, "webhook_url", "vpn_ip"}
+# publicly routable address for the device; the token is the app token of
+# a device with an admin password (the password itself is never stored).
+TO_REDACT = {CONF_WEBHOOK_ID, CONF_TOKEN, "webhook_url", "vpn_ip"}
 
 # Entity attributes dumped with each state: the device tracker carries the
 # vehicle's location, which HA treats as sensitive in diagnostics.
@@ -125,6 +126,12 @@ async def async_get_config_entry_diagnostics(
         "capabilities": {
             "api_level": config_entry.runtime_data.capabilities.api_level,
             "components": sorted(config_entry.runtime_data.capabilities.components),
+        },
+        # The device's admin password: whether Home Assistant holds an app
+        # token for it, and whether the device last asked for one (a 401).
+        "auth": {
+            "token_stored": bool(config_entry.data.get(CONF_TOKEN)),
+            "auth_required": config_entry.runtime_data.auth_required,
         },
         "history_sync": _history_sync_diagnostics(config_entry),
         "push_reply": _push_reply_diagnostics(config_entry),
