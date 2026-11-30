@@ -187,6 +187,42 @@ async def test_first_push_gets_the_settings_and_the_next_one_nothing(
     assert entry.runtime_data.push_reply.bodies_sent == 1
 
 
+async def test_first_push_from_a_new_address_keeps_the_revision(
+    hass: HomeAssistant, hass_client: Any, aioclient_mock: Any,
+) -> None:
+    """The registration a first push asks for carries the revision too.
+
+    A device added by hand is first heard from at its first push: the
+    address the push comes from is news, so the push asks for a
+    registration. The same push shows that the device reads replies and is
+    answered with the settings and their revision. A registration without
+    the revision, sent in the same moment, left the device with none (the
+    firmware's rule for a registration without one): it then reported no
+    revision until the reply was repeated five minutes later (a WiCAN Pro
+    and a real Home Assistant, 2026-11-29).
+    """
+    sim = await _device(hass, hass_client, aioclient_mock)
+    entry = _entry(sim)
+    # As after a setup by hand: where the pushes come from is not known yet.
+    data = dict(entry.data)
+    del data["ip"]
+    hass.config_entries.async_update_entry(entry, data=data)
+    wanted_settings = _build_webhook_payload(hass, entry, 15)
+    wanted = _webhook_revision(wanted_settings)
+    assert sim.firmware.registrations == [wanted_settings]
+
+    resp = await sim.push_and_settle(sim.status())
+
+    assert resp.status == HTTPStatus.OK
+    assert sim.firmware.registrations[1:] == [{**wanted_settings, "rev": wanted}]
+    assert sim.firmware.rev == wanted
+
+    resp = await sim.push_and_settle(sim.status())
+
+    assert resp.status == HTTPStatus.NO_CONTENT
+    assert entry.runtime_data.push_reply.bodies_sent == 1
+
+
 async def test_reply_carries_both_addresses_when_there_is_an_internet_url(
     hass: HomeAssistant, hass_client: Any, aioclient_mock: Any,
 ) -> None:

@@ -105,8 +105,10 @@ rules:
   log-when-unavailable:
     status: done
     comment: >
-      DataUpdateCoordinator logs the stale (UpdateFailed) transition and the
-      subsequent recovery once each.
+      The coordinator logs the stale transition (the device stopped
+      pushing: usually a parked car whose adapter is asleep) and the
+      recovery once each, at info level. The base class's error line for
+      the stale transition is switched off (test_sleeping_device.py).
   parallel-updates:
     status: done
     comment: >
@@ -203,8 +205,11 @@ rules:
     status: done
     comment: >
       A repair issue is raised when webhook registration fails after all
-      retries and the device is not pushing either; it is cleared on the
-      next successful registration, on the next push or on unload.
+      retries, the device is not pushing either and it does not already
+      hold the settings it would be given (a device asleep while Home
+      Assistant starts holds them: that is logged at info level only); it
+      is cleared on the next successful registration, on the next push or
+      on unload.
       A second one (https_only_server) says that a device without TLS
       (WiCAN OBD, WiCAN USB) cannot push to a Home Assistant whose own web
       server has SSL on; it clears once a plain-http address exists again
