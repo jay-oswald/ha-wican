@@ -1194,3 +1194,66 @@ async def test_zeroconf_rediscovery_keeps_the_address_the_device_reports(
     assert result["type"] == FlowResultType.ABORT
     assert result["reason"] == "already_configured"
     assert dict(entry.data) == before
+
+
+async def test_address_tokens_keep_what_is_no_url(hass: HomeAssistant) -> None:
+    """An address yarl cannot parse is compared as it was typed."""
+    from custom_components.wican.config_flow import _address_tokens
+
+    # An unclosed IPv6 bracket makes yarl raise ValueError.
+    assert _address_tokens("http://[::1") == {"http://[::1"}
+
+
+async def test_no_address_matches_no_entry(hass: HomeAssistant) -> None:
+    """Without an address to compare, no entry is matched and none refreshed."""
+    from custom_components.wican.config_flow import ConfigFlow
+
+    flow = ConfigFlow()
+    flow.hass = hass
+    flow.context = {}
+
+    assert flow._entry_matching_address(set()) is None
+    # No unique id and nothing to update: it returns before it looks for an entry.
+    flow._refresh_configured_entry({})
+    assert hass.config_entries.async_entries(DOMAIN) == []
+
+
+async def test_zeroconf_meatpi_service_with_unknown_type_is_generic(
+    hass: HomeAssistant,
+    mock_aiohttp_session,
+) -> None:
+    """A device type this version does not know, on the MeatPi service, is generic."""
+    discovery_info = ZeroconfServiceInfo(
+        ip_address="192.168.1.101",
+        ip_addresses=["192.168.1.101"],
+        hostname="meatpi_new.local.",
+        name="NewThing._meatpi._tcp.local.",
+        port=80,
+        type="_meatpi._tcp.local.",
+        properties={"mac": b"AA:BB:CC:DD:EE:01", "device_type": b"not_made_yet"},
+    )
+    with (
+        patch(
+            "homeassistant.components.onboarding.async_is_onboarded",
+            return_value=True,
+        ),
+        patch(
+            "custom_components.wican._async_register_webhook_on_device",
+            return_value=True,
+        ),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": config_entries.SOURCE_ZEROCONF},
+            data=discovery_info,
+        )
+        assert result["type"] == FlowResultType.FORM
+
+        result2 = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {},
+        )
+        await hass.async_block_till_done()
+
+    assert result2["type"] == FlowResultType.CREATE_ENTRY
+    assert result2["data"]["device_type"] == "meatpi"
