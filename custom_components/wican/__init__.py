@@ -21,7 +21,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_WEBHOOK_ID, EVENT_HOMEASSISTANT_STARTED, Platform
 from homeassistant.components.frontend import add_extra_js_url
 from aiohttp import web
-from homeassistant.components.http import HomeAssistantView
+from homeassistant.helpers.http import HomeAssistantView
 from homeassistant.loader import async_get_integration
 from pathlib import Path
 from homeassistant.core import ServiceCall, ServiceResponse, SupportsResponse, callback
