@@ -6,6 +6,11 @@ lease runs, a low battery still does. The lease is short and renewed while
 the switch is on (sleep.py), so a Home Assistant that goes away cannot keep
 a car awake for long.
 
+The car stays polled while the device is kept awake (the device's own pause
+under its sleep voltage is lifted for the lease): the switch asks for that.
+The action ``wican.keep_awake`` can ask for awake only; the ``polling``
+attribute says which it is.
+
 The switch says what Home Assistant wants, not what the device does at this
 moment: it stays on while the device is asleep or out of reach, and the
 lease is set again when the device pushes next. It is added when the
@@ -40,6 +45,7 @@ _LOGGER = logging.getLogger(__name__)
 PARALLEL_UPDATES = 0
 
 ATTR_UNTIL = "until"
+ATTR_POLLING = "polling"
 
 KEEP_AWAKE_DESCRIPTION = SwitchEntityDescription(
     key=KEEP_AWAKE_KEY,
@@ -100,9 +106,12 @@ class MeatPiKeepAwakeSwitch(MeatPiEntity, SwitchEntity, RestoreEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Until when, for a keep-awake asked for with a duration."""
+        """Until when (a keep-awake with a duration), and whether the car is polled."""
         until = self._keep_awake.until
-        return {ATTR_UNTIL: until.isoformat() if until is not None else None}
+        return {
+            ATTR_UNTIL: until.isoformat() if until is not None else None,
+            ATTR_POLLING: self._keep_awake.poll,
+        }
 
     @callback
     def _async_handle_event(self, webhook_id: str, data: dict[str, str]) -> None:
@@ -131,8 +140,12 @@ class MeatPiKeepAwakeSwitch(MeatPiEntity, SwitchEntity, RestoreEntity):
         now = dt_util.utcnow()
         if until is not None and until <= now:
             return  # the time it was asked for ran out while Home Assistant was down
+        # awake only is kept across the restart; anything else is the default
+        poll = last_state.attributes.get(ATTR_POLLING) is not False
         try:
-            await self._keep_awake.async_start(until - now if until is not None else None)
+            await self._keep_awake.async_start(
+                until - now if until is not None else None, poll=poll,
+            )
         except HomeAssistantError as err:
             # the device asks for its password, or its firmware changed
             _LOGGER.debug(

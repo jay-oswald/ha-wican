@@ -250,6 +250,7 @@ SERVICE_SLEEP = "sleep"
 SERVICE_KEEP_AWAKE = "keep_awake"
 ATTR_WAKE_AFTER = "wake_after"
 ATTR_DURATION = "duration"
+ATTR_POLL = "poll"  # keep_awake: the car stays polled meanwhile (on unless said)
 # The push's status keys about sleep.
 STATUS_SLEEP_STATE = "sleep_state"
 STATUS_SLEEP_CAUSE = "sleep_cause"

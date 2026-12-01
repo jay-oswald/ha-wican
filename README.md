@@ -481,6 +481,17 @@ at this moment: it stays on while the device is asleep or out of reach, and
 the device is kept awake from its next push on. It does not wake a
 sleeping device.
 
+The car stays polled while the device is kept awake. Left to itself the
+device stops asking the car for values while the battery is under its sleep
+voltage (the AutoPID setting "Pause at the sleep voltage"), so that a parked
+car's control units are not kept awake. A keep-awake lifts that for as long
+as it runs: a device that is kept awake for its values, while the car
+charges, would otherwise stay awake and bring none. A fixed "Pause below"
+voltage typed into the device's settings still applies. To keep the device
+awake without polling the car (for a download, a look at its page) use the
+action below with `poll: false`. The switch's `polling` attribute says which
+it is.
+
 **Sleep now** (button): the device goes to sleep a few seconds later,
 whatever its own sleep setting says, and wakes when the battery voltage
 rises above its wake-up voltage (the engine starts). While the engine runs
@@ -493,7 +504,7 @@ Two actions do the same with a time:
 | Action | Fields | What it does |
 |---|---|---|
 | `wican.sleep` | `device_id`, `wake_after` (optional, 10 seconds to 7 days) | Puts the device to sleep. With `wake_after` it wakes by itself after that time, or earlier when the battery voltage rises above the wake-up voltage. A sleep asked for while that voltage is already there wakes on the voltage only after the battery has dropped and risen again. A keep-awake ends with it. |
-| `wican.keep_awake` | `device_id`, `duration` (up to 7 days) | Keeps the device awake for that time: the Keep awake switch is on until then. Switch it off to end it early. |
+| `wican.keep_awake` | `device_id`, `duration` (up to 7 days), `poll` (optional, on by default) | Keeps the device awake for that time: the Keep awake switch is on until then. Switch it off to end it early. With `poll: false` the car is not polled under the sleep voltage meanwhile. |
 
 The device refuses a sleep without a wake time while its battery is not
 under the wake-up voltage, and any sleep while firmware is being written;
@@ -508,6 +519,16 @@ automation:
         to: "on"
     actions:
       - action: switch.turn_on
+        target:
+          entity_id: switch.wican_keep_awake
+
+  - alias: "Let the WiCAN sleep again when charging ends"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.charger_connected
+        to: "off"
+    actions:
+      - action: switch.turn_off
         target:
           entity_id: switch.wican_keep_awake
 

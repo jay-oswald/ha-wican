@@ -172,6 +172,9 @@
         "state_attributes": {
           "until": {
             "name": "Until"
+          },
+          "polling": {
+            "name": "Polling the car"
           }
         }
       }
@@ -291,7 +294,7 @@
     },
     "keep_awake": {
       "name": "Keep awake",
-      "description": "Keeps the device awake for a time: its sleep delay does not put it to sleep until the time is over. A critically low battery still does. The same as the Keep awake switch, which shows on for that time; switch it off to end it early. A device that is asleep or out of reach is kept awake from the moment it sends data again. Needs firmware 6.0.0-beta.17 or later.",
+      "description": "Keeps the device awake for a time: its sleep delay does not put it to sleep until the time is over, and the car stays polled meanwhile. A critically low battery still puts it to sleep. The same as the Keep awake switch, which shows on for that time; switch it off to end it early. A device that is asleep or out of reach is kept awake from the moment it sends data again. Needs firmware 6.0.0-beta.17 or later.",
       "fields": {
         "device_id": {
           "name": "Device",
@@ -300,6 +303,10 @@
         "duration": {
           "name": "For",
           "description": "How long to keep it awake (up to 7 days)."
+        },
+        "poll": {
+          "name": "Keep polling the car",
+          "description": "On (the default): the device goes on asking the car for values while it is kept awake, also while the battery is under its sleep voltage, where it would pause by itself. Off: awake only, for a download or a look at its page; the car is left alone under the sleep voltage."
         }
       }
     }

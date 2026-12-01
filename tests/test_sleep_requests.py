@@ -383,6 +383,11 @@ async def test_the_three_requests_on_the_wire(
     await client.async_keep_awake(600)
     assert sim.api.keep_awake_calls == [600]
     assert sim.api.keep_awake_by == SLEEP_REQUEST_BY
+    assert sim.api.keep_awake_polls == [True]  # the car stays polled unless asked not to
+
+    await client.async_keep_awake(300, poll=False)
+    assert sim.api.keep_awake_calls == [600, 300]
+    assert sim.api.keep_awake_polls == [True, False]
 
     await client.async_keep_awake_end()
     assert sim.api.keep_awake_ends == 1
@@ -841,6 +846,7 @@ async def test_the_switch_takes_up_what_was_wanted_before_a_restart(
     sim = await _device(hass, hass_client, aioclient_mock)
     assert hass.states.get(SWITCH).state == "on"
     assert sim.api.keep_awake_calls == [KEEP_AWAKE_LEASE_SECONDS]
+    assert sim.api.keep_awake_polls == [True]  # a state stored before `polling` existed
     await hass.config_entries.async_unload(sim.entry.entry_id)
     await hass.async_block_till_done()
     # unloaded: nothing renews any more
@@ -894,6 +900,59 @@ async def test_a_stored_on_that_the_device_refuses(
     await hass.config_entries.async_setup(sim.entry.entry_id)
     await hass.async_block_till_done()
     assert hass.states.get(SWITCH).state == "off"
+
+
+async def test_keep_awake_without_polling_the_car(
+    hass: HomeAssistant,
+    hass_client: Any,
+    aioclient_mock: Any,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The action with poll off: every lease says so and the switch shows it.
+    The switch itself, and the action that says nothing, ask for polling."""
+    freezer.move_to(NOW)
+    sim = await _device(hass, hass_client, aioclient_mock)
+    device_id = _ha_device_id(hass, sim.entry.entry_id)
+
+    await hass.services.async_call(
+        DOMAIN, SERVICE_KEEP_AWAKE,
+        {"device_id": device_id, "duration": {"hours": 1}, "poll": False},
+        blocking=True,
+    )
+    assert sim.api.keep_awake_polls == [False]
+    assert hass.states.get(SWITCH).state == "on"
+    assert hass.states.get(SWITCH).attributes["polling"] is False
+    await _tick(hass, freezer, KEEP_AWAKE_RENEW_SECONDS)
+    assert sim.api.keep_awake_polls == [False, False]  # the renewal too
+
+    await hass.services.async_call("switch", "turn_off", {"entity_id": SWITCH}, blocking=True)
+    assert hass.states.get(SWITCH).attributes["polling"] is True
+    await hass.services.async_call("switch", "turn_on", {"entity_id": SWITCH}, blocking=True)
+    assert sim.api.keep_awake_polls[-1] is True
+    assert hass.states.get(SWITCH).attributes["polling"] is True
+
+    await hass.services.async_call(
+        DOMAIN, SERVICE_KEEP_AWAKE,
+        {"device_id": device_id, "duration": {"minutes": 5}},
+        blocking=True,
+    )
+    assert sim.api.keep_awake_polls[-1] is True
+
+
+async def test_a_stored_keep_awake_without_polling_stays_so(
+    hass: HomeAssistant,
+    hass_client: Any,
+    aioclient_mock: Any,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Awake only before the restart: awake only after it."""
+    freezer.move_to(NOW)
+    mock_restore_cache(hass, [State(SWITCH, "on", {"until": None, "polling": False})])
+    sim = await _device(hass, hass_client, aioclient_mock)
+
+    assert hass.states.get(SWITCH).state == "on"
+    assert hass.states.get(SWITCH).attributes["polling"] is False
+    assert sim.api.keep_awake_polls == [False]
 
 
 # ---- sleep now -----------------------------------------------------------------

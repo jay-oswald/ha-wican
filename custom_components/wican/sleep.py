@@ -266,6 +266,7 @@ class KeepAwake:
         self._entry = entry
         self._wanted = False
         self._until: datetime | None = None
+        self._poll = True
         self._unsub_timer: CALLBACK_TYPE | None = None
         self._last_attempt = 0.0  # monotonic seconds of the last request
         self._renewing = False
@@ -282,9 +283,14 @@ class KeepAwake:
         """Until when (None: until it is switched off)."""
         return self._until
 
+    @property
+    def poll(self) -> bool:
+        """Whether the car stays polled while the device is kept awake."""
+        return self._poll
+
     @callback
     def async_add_listener(self, listener: Callable[[], None]) -> CALLBACK_TYPE:
-        """Call ``listener`` whenever wanted or until changes."""
+        """Call ``listener`` whenever wanted, until or poll changes."""
         self._listeners.append(listener)
 
         @callback
@@ -299,8 +305,14 @@ class KeepAwake:
         for listener in list(self._listeners):
             listener()
 
-    async def async_start(self, duration: timedelta | None = None) -> None:
+    async def async_start(
+        self, duration: timedelta | None = None, *, poll: bool = True,
+    ) -> None:
         """Want the device kept awake, for ``duration`` or until stopped.
+
+        ``poll``: the car stays polled meanwhile (every lease says so). Off,
+        the device is kept awake and its own pause under the sleep voltage
+        stays.
 
         The lease is asked for now. A device that cannot be reached at this
         moment (asleep, away) is not an error: the lease is set when it
@@ -310,6 +322,7 @@ class KeepAwake:
         """
         self._wanted = True
         self._until = dt_util.utcnow() + duration if duration is not None else None
+        self._poll = poll
         if self._unsub_timer is None:
             self._unsub_timer = async_track_time_interval(
                 self._hass,
@@ -356,6 +369,7 @@ class KeepAwake:
             return
         self._wanted = False
         self._until = None
+        self._poll = True
         self._notify()
 
     @callback
@@ -426,7 +440,7 @@ class KeepAwake:
         self._renewing = True
         self._last_attempt = time.monotonic()
         try:
-            await api.async_keep_awake(seconds)
+            await api.async_keep_awake(seconds, poll=self._poll)
         except MeatPiApiConnectionError as err:
             _LOGGER.debug(
                 "%s: keep awake waits for the device (%s)", self._entry.title, err,

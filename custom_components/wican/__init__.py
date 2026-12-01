@@ -50,6 +50,7 @@ from .const import (
     FRONTEND_STATIC_URL,
     DATA_FRONTEND_REGISTERED,
     ATTR_DURATION,
+    ATTR_POLL,
     ATTR_HOURS,
     ATTR_WAKE_AFTER,
     COMPONENT_DATA_LOGGER,
@@ -2352,6 +2353,7 @@ KEEP_AWAKE_SCHEMA = vol.Schema(
         vol.Required(ATTR_DURATION): _time_between(
             timedelta(seconds=1), timedelta(hours=KEEP_AWAKE_MAX_HOURS),
         ),
+        vol.Optional(ATTR_POLL, default=True): cv.boolean,
     },
 )
 
@@ -2486,7 +2488,9 @@ def _async_setup_sleep_services(hass: HomeAssistant) -> None:
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="api_not_available",
             )
-        await keep_awake.async_start(call.data[ATTR_DURATION])
+        await keep_awake.async_start(
+            call.data[ATTR_DURATION], poll=call.data[ATTR_POLL],
+        )
 
     hass.services.async_register(
         DOMAIN, SERVICE_SLEEP, _async_sleep, schema=SLEEP_SCHEMA,

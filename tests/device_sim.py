@@ -454,6 +454,8 @@ class SimulatedDeviceApi:
         self.keep_awake_s = 0
         self.keep_awake_by = ""
         self.keep_awake_calls: list[int] = []
+        self.keep_awake_polls: list[bool] = []  # `poll` of every request (true when left out)
+        self.keep_awake_poll = False
         self.keep_awake_ends = 0
         self.sleep_calls: list[dict[str, Any]] = []
         self.sleep_refusal: tuple[int, str] | None = None
@@ -580,6 +582,7 @@ class SimulatedDeviceApi:
             status.update(
                 keep_awake_s=self.keep_awake_s,
                 keep_awake_by=self.keep_awake_by if self.keep_awake_s else "",
+                keep_awake_poll=bool(self.keep_awake_s) and self.keep_awake_poll,
                 wake_after_s=0,
                 request_by="",
             )
@@ -608,11 +611,25 @@ class SimulatedDeviceApi:
                 return self._json(
                     method, url, {"error": "seconds must be 1..86400"}, status=400,
                 )
+            poll = body.get("poll", True)
+            if not isinstance(poll, bool):
+                return self._json(
+                    method, url, {"error": "poll must be true or false"}, status=400,
+                )
             self.keep_awake_calls.append(seconds)
+            self.keep_awake_polls.append(poll)
             self.keep_awake_s = seconds
             self.keep_awake_by = str(body.get("by", ""))
+            self.keep_awake_poll = poll
             return self._json(
-                method, url, {**status, "keep_awake_s": seconds, "keep_awake_by": self.keep_awake_by},
+                method,
+                url,
+                {
+                    **status,
+                    "keep_awake_s": seconds,
+                    "keep_awake_by": self.keep_awake_by,
+                    "keep_awake_poll": poll,
+                },
             )
         if self.sleep_refusal is not None:
             code, error = self.sleep_refusal

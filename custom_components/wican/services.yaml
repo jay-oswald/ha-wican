@@ -42,3 +42,8 @@ keep_awake:
       selector:
         duration:
           enable_day: true
+    poll:
+      required: false
+      default: true
+      selector:
+        boolean:

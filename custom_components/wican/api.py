@@ -470,12 +470,16 @@ class MeatPiApiClient:
         """Reboot the device (POST /api/restart)."""
         await self._request("POST", API_RESTART_PATH)
 
-    async def async_keep_awake(self, seconds: int) -> None:
+    async def async_keep_awake(self, seconds: int, *, poll: bool = True) -> None:
         """Keep the device awake for ``seconds`` (POST /api/sleep/keep_awake).
 
         A lease on the device: its sleep delay does not put it to sleep
         while the lease runs, a low battery still does. It ends by itself,
-        and this call again replaces it. Raises MeatPiApiError with the
+        and this call again replaces it. With ``poll`` the car stays polled
+        while the lease runs: left to itself the device pauses its requests
+        under the sleep voltage, and a device kept awake for its values
+        would bring none. Without it the device is awake and that pause
+        stays as its settings have it. Raises MeatPiApiError with the
         status for a refusal: 409 while the device is going to sleep, 404
         or 405 on a firmware before 6.0.0-beta.17.
         """
@@ -483,7 +487,7 @@ class MeatPiApiClient:
             "POST",
             API_SLEEP_KEEP_AWAKE_PATH,
             request_timeout=API_PROBE_TIMEOUT,
-            json_body={"seconds": seconds, "by": SLEEP_REQUEST_BY},
+            json_body={"seconds": seconds, "by": SLEEP_REQUEST_BY, "poll": poll},
         )
 
     async def async_keep_awake_end(self) -> None:
