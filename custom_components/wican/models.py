@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from .devices import MeatPiDeviceProfile
     from .github_releases import GitHubReleasesCoordinator
     from .history import HistorySyncResult
+    from .sleep import KeepAwake
 
 
 @dataclass
@@ -98,3 +99,7 @@ class MeatPiRuntimeData:
     history_followup: Callable[[], None] | None = None
     history_followups: int = 0
     history_followup_due: float | None = None  # epoch seconds, diagnostics
+    # The keep-awake lease Home Assistant holds on the device (sleep.py):
+    # wanted through the Keep awake switch or the keep_awake action, set on
+    # the device and renewed while it is wanted.
+    keep_awake: KeepAwake | None = None

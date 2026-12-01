@@ -372,6 +372,19 @@ class SimulatedDeviceApi:
     password itself; :attr:`token_routes` False is a firmware before that
     route. :attr:`auth_seen` keeps the Authorization header of every
     request, in order.
+
+    The sleep requests (firmware 6.0.0-beta.17): :attr:`sleep_requests` True
+    is a firmware that takes them. ``GET /api/sleep`` then reports the
+    keep-awake lease (:attr:`keep_awake_s`), ``POST`` and ``DELETE
+    /api/sleep/keep_awake`` set and end it (:attr:`keep_awake_calls`, the
+    seconds of every request; :attr:`keep_awake_ends`), and ``POST
+    /api/sleep/now`` is a sleep request (:attr:`sleep_calls`, the body of
+    each). :attr:`sleep_refusal` and :attr:`keep_awake_refusal` are a
+    ``(status, error text)`` the device answers with instead.
+    :attr:`sleep_status_fault` makes ``GET /api/sleep`` alone go wrong:
+    ``"offline"`` (the device is lost at that request), ``"auth"`` (a 401)
+    or ``"error"`` (a 500). False (the default) is an older firmware: the
+    status has no lease, the other routes are not there.
     """
 
     def __init__(
@@ -436,6 +449,16 @@ class SimulatedDeviceApi:
         # tried, as for a firmware that has no V6 route).
         self.ota_status = 200
         self.ota_drop_v6 = False
+        # The sleep requests (see the class docstring).
+        self.sleep_requests = False
+        self.keep_awake_s = 0
+        self.keep_awake_by = ""
+        self.keep_awake_calls: list[int] = []
+        self.keep_awake_ends = 0
+        self.sleep_calls: list[dict[str, Any]] = []
+        self.sleep_refusal: tuple[int, str] | None = None
+        self.keep_awake_refusal: tuple[int, str] | None = None
+        self.sleep_status_fault: str | None = None
         self._aioclient_mock = aioclient_mock
 
         for base in base_urls:
@@ -462,6 +485,10 @@ class SimulatedDeviceApi:
             ("get", "/api/auth/tokens"),
             ("post", "/api/ota/upload"),
             ("post", "/upload/ota.bin"),
+            ("get", "/api/sleep"),
+            ("post", "/api/sleep/keep_awake"),
+            ("delete", "/api/sleep/keep_awake"),
+            ("post", "/api/sleep/now"),
         ):
             getattr(self._aioclient_mock, method)(
                 str(base_url.with_path(path)), side_effect=self._respond,
@@ -537,9 +564,73 @@ class SimulatedDeviceApi:
         if url.path in ("/api/ota/upload", "/upload/ota.bin"):
             return self._json(method, url, {"ok": True}, status=self.ota_status)
 
+        if url.path.startswith("/api/sleep"):
+            return self._sleep(method, url, data)
+
         if self.firmware is not None and url.path == "/api/webhook":
             return self._webhook(self.firmware, method, url, data)
         return self._route(method, url)
+
+    def _sleep(self, method: str, url: URL, data: Any) -> AiohttpClientMockResponse:
+        """Serve the sleep routes as firmware 6.0.0-beta.17 does."""
+        status: dict[str, Any] = {
+            "enabled": True, "state": "normal", "pending": "none", "sleep_in_s": 0,
+        }
+        if self.sleep_requests:
+            status.update(
+                keep_awake_s=self.keep_awake_s,
+                keep_awake_by=self.keep_awake_by if self.keep_awake_s else "",
+                wake_after_s=0,
+                request_by="",
+            )
+        if url.path == "/api/sleep":
+            if self.sleep_status_fault == "offline":
+                raise aiohttp.ClientConnectionError("simulated: lost at /api/sleep")
+            if self.sleep_status_fault is not None:
+                code = 401 if self.sleep_status_fault == "auth" else 500
+                return self._json(method, url, {"error": "simulated"}, status=code)
+            return self._json(method, url, status)
+        if not self.sleep_requests:
+            return self._json(method, url, {"error": "unknown route"}, status=404)
+        body = data if isinstance(data, dict) else {}
+        if url.path == "/api/sleep/keep_awake":
+            if method.upper() == "DELETE":
+                self.keep_awake_ends += 1
+                self.keep_awake_s = 0
+                return self._json(method, url, {**status, "keep_awake_s": 0})
+            if self.keep_awake_refusal is not None:
+                code, error = self.keep_awake_refusal
+                return self._json(method, url, {"error": error}, status=code)
+            seconds = body.get("seconds")
+            if isinstance(seconds, bool) or not isinstance(seconds, int) or not (
+                1 <= seconds <= 86400
+            ):
+                return self._json(
+                    method, url, {"error": "seconds must be 1..86400"}, status=400,
+                )
+            self.keep_awake_calls.append(seconds)
+            self.keep_awake_s = seconds
+            self.keep_awake_by = str(body.get("by", ""))
+            return self._json(
+                method, url, {**status, "keep_awake_s": seconds, "keep_awake_by": self.keep_awake_by},
+            )
+        if self.sleep_refusal is not None:
+            code, error = self.sleep_refusal
+            return self._json(method, url, {"error": error}, status=code)
+        wake_after = body.get("wake_after_s", 0)
+        if not isinstance(wake_after, int) or (
+            wake_after != 0 and not 10 <= wake_after <= 604800
+        ):
+            return self._json(
+                method, url, {"error": "wake_after_s must be 0 or 10..604800"}, status=400,
+            )
+        self.sleep_calls.append(dict(body))
+        self.keep_awake_s = 0
+        return self._json(
+            method,
+            url,
+            {**status, "pending": "request", "sleep_in_s": 3, "wake_after_s": wake_after},
+        )
 
     def _mode_answer(self, method: str, url: URL) -> AiohttpClientMockResponse | None:
         """What a failure mode makes of a request; None for a device that works."""
@@ -1149,6 +1240,24 @@ class MeatPiDeviceSimulator:
             base["webhook_rev"] = reported_rev
         base.update(fields)
         return {"status": base}
+
+    def sleep_status(
+        self,
+        state: str = "awake",
+        cause: str = "none",
+        *,
+        sleep_in_s: int = 0,
+        keep_awake_s: int = 0,
+        wake_after_s: int = 0,
+    ) -> dict[str, Any]:
+        """A push of firmware 6.0.0-beta.17: the status with its five sleep keys."""
+        return self.status(
+            sleep_state=state,
+            sleep_cause=cause,
+            sleep_in_s=sleep_in_s,
+            keep_awake_s=keep_awake_s,
+            wake_after_s=wake_after_s,
+        )
 
     def pids(
         self,

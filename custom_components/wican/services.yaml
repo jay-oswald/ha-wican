@@ -14,3 +14,31 @@ save_gpx:
           max: 720
           mode: box
           unit_of_measurement: h
+
+sleep:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: wican
+    wake_after:
+      required: false
+      selector:
+        duration:
+          enable_day: true
+
+keep_awake:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          integration: wican
+    duration:
+      required: true
+      default:
+        hours: 1
+      selector:
+        duration:
+          enable_day: true

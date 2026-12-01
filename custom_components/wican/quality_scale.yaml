@@ -1,8 +1,12 @@
 rules:
   # Bronze
   action-setup:
-    status: exempt
-    comment: Integration does not register any service actions.
+    status: done
+    comment: >
+      The actions (save_gpx, sleep, keep_awake) are registered in
+      async_setup, so they exist with or without a loaded entry
+      (test_sleep_requests.py). Until the sleep actions came this row read
+      "exempt, no service actions", which save_gpx had made untrue.
   appropriate-polling:
     status: exempt
     comment: >
@@ -27,8 +31,11 @@ rules:
     status: done
     comment: No external requirements; only the internal webhook dependency.
   docs-actions:
-    status: exempt
-    comment: No service actions.
+    status: done
+    comment: >
+      README: wican.save_gpx under "The GPS track (GPX)", wican.sleep and
+      wican.keep_awake under "Sleep: keep the device awake, put it to
+      sleep", each with its fields and what the device may refuse.
   docs-conditions:
     status: exempt
     comment: No conditions.
@@ -78,7 +85,11 @@ rules:
     status: done
     comment: >
       Button presses (restart, sync time) raise translated HomeAssistantError
-      on API failure or when the control API is unavailable.
+      on API failure or when the control API is unavailable. The sleep and
+      keep_awake actions, the Sleep now button and the Keep awake switch do
+      the same, and each refusal of the device has its own message (a wake
+      time is needed, firmware is being written, the firmware has no sleep
+      requests, the admin password is asked for).
   config-entry-unloading:
     status: done
     comment: async_unload_entry unregisters webhook and unloads platforms.
@@ -110,7 +121,11 @@ rules:
       The coordinator logs the stale transition (the device stopped
       pushing: usually a parked car whose adapter is asleep) and the
       recovery once each, at info level. The base class's error line for
-      the stale transition is switched off (test_sleeping_device.py).
+      the stale transition is switched off (test_sleeping_device.py). A
+      device that says itself that it goes to sleep (its last push,
+      firmware 6.0.0-beta.17) is unavailable from that push on and logged
+      once at info level then, with the cause and the wake time
+      (test_sleep_requests.py).
   parallel-updates:
     status: done
     comment: >
@@ -183,8 +198,10 @@ rules:
   entity-translations:
     status: done
     comment: >
-      All static entities (sensor, binary_sensor, button, device_tracker,
-      update) use translation_key with translated names. Dynamic PID sensors are named
+      All static entities (sensor, binary_sensor, button, switch,
+      device_tracker, update) use translation_key with translated names; the
+      Sleep state sensor's states and attributes are translated too.
+      Dynamic PID sensors are named
       from device-provided OBD-II keys that are unknown ahead of time and
       therefore cannot be pre-translated (documented limitation).
   exception-translations:
@@ -200,8 +217,9 @@ rules:
   icon-translations:
     status: done
     comment: >
-      Static sensor/binary_sensor/button entities use icons.json (the restart
-      button and the Connected sensor inherit their device-class icons).
+      Static sensor/binary_sensor/button/switch entities use icons.json (the
+      restart button and the Connected sensor inherit their device-class
+      icons), and so do the sleep and keep_awake actions.
       Dynamic PID sensors use runtime
       device_class-derived icons (keys unknown ahead of time); device_tracker
       uses a single fixed icon.

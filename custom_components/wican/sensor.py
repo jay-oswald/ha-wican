@@ -19,8 +19,9 @@ from homeassistant.components.sensor.const import (
     DEVICE_CLASS_UNITS,
     NON_NUMERIC_DEVICE_CLASSES,
 )
-from homeassistant.const import EntityCategory
+from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
 
@@ -32,6 +33,9 @@ from .const import (
     MAX_PID_CONFIG_FIELD_LENGTH,
     MAX_PID_KEY_LENGTH,
     PID_VALUE_DECIMALS,
+    SLEEP_STATE_ASLEEP,
+    SLEEP_STATE_KEY,
+    SLEEP_STATES,
 )
 from .entity import MeatPiEntity
 from .param_loader import (
@@ -46,6 +50,7 @@ from .pid_config import (
     home_assistant_unit,
     trimmed_pid_config as _trimmed_pid_config,
 )
+from .sleep import sleep_state
 
 if TYPE_CHECKING:
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -402,6 +407,40 @@ def _build_catalog_sensor_description(
     )
 
 
+@callback
+def _async_setup_sleep_sensor(
+    hass: HomeAssistant,
+    config_entry: MeatPiConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Add the Sleep state sensor to a device that reports its sleep.
+
+    It belongs to a device that says in its pushes what it is about to do
+    about sleep (firmware 6.0.0-beta.17): added at that device's first
+    push, and at once for an entry that had it before. A device on older
+    firmware never gets a sensor without a value.
+    """
+    coordinator = config_entry.runtime_data.coordinator
+    known = (
+        er.async_get(hass).async_get_entity_id(
+            Platform.SENSOR, DOMAIN, f"{config_entry.entry_id}_{SLEEP_STATE_KEY}",
+        )
+        is not None
+    )
+    added = False
+
+    @callback
+    def _async_add() -> None:
+        nonlocal added
+        if added or not (known or coordinator.sleep.reported):
+            return
+        added = True
+        async_add_entities([MeatPiSleepStateSensorEntity(config_entry)])
+
+    _async_add()
+    config_entry.async_on_unload(coordinator.async_add_listener(_async_add))
+
+
 async def async_setup_entry(  # noqa: C901
     hass: HomeAssistant,
     config_entry: MeatPiConfigEntry,
@@ -427,6 +466,8 @@ async def async_setup_entry(  # noqa: C901
             )
             for definition in catalog_sensors
         )
+
+    _async_setup_sleep_sensor(hass, config_entry, async_add_entities)
 
     DYNAMIC_PID_SENSORS[config_entry.entry_id] = {}
     PID_CONFIG_TABLES[config_entry.entry_id] = PidConfigTables()
@@ -645,6 +686,73 @@ class MeatPiLastSeenSensorEntity(MeatPiEntity, RestoreSensor):
                 value = dt_util.parse_datetime(value)
             if isinstance(value, datetime):
                 self._attr_native_value = value
+        await super().async_added_to_hass()
+
+
+class MeatPiSleepStateSensorEntity(MeatPiEntity, RestoreSensor):
+    """What the device does about sleep: awake, counting down, or asleep.
+
+    Read from the device's pushes (firmware 6.0.0-beta.17): ``asleep`` from
+    the last push the device sends when it goes to sleep, ``countdown``
+    while something will put it to sleep (the attributes say what, and
+    when), ``awake`` otherwise. Stays available while the device is away,
+    like Connected and Last seen: that it is asleep is what it reports. A
+    device that went quiet without saying so is not known to be asleep:
+    the state is unknown then. After a restart of Home Assistant the state
+    from before stands until the device is heard from.
+    """
+
+    def __init__(self, config_entry: MeatPiConfigEntry) -> None:
+        super().__init__(
+            config_entry,
+            MeatPiSensorEntityDescription(
+                key=SLEEP_STATE_KEY,
+                translation_key=SLEEP_STATE_KEY,
+                device_class=SensorDeviceClass.ENUM,
+                options=list(SLEEP_STATES),
+                entity_category=EntityCategory.DIAGNOSTIC,
+            ),
+        )
+        self._restored: str | None = None
+
+    @property
+    def available(self) -> bool:
+        """Stay available while the device sleeps: that is what it reports."""
+        return True
+
+    @property
+    def native_value(self) -> str | None:
+        """The state from the device's pushes, or the one from before a restart."""
+        sleep = self.coordinator.sleep
+        online = self.coordinator.device_online
+        if sleep.reported:
+            return sleep_state(sleep, online)
+        if self._restored == SLEEP_STATE_ASLEEP or online is not False:
+            return self._restored
+        return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """What will put the device to sleep, and the times that go with it."""
+        sleep = self.coordinator.sleep
+        if not sleep.reported:
+            return {}
+        return {
+            "cause": sleep.cause,
+            "sleeps_at": sleep.sleeps_at,
+            "wakes_at": sleep.wakes_at,
+            "kept_awake_until": sleep.kept_awake_until,
+        }
+
+    @callback
+    def _async_handle_event(self, webhook_id: str, data: dict[str, str]) -> None:
+        """Handle webhook event (this sensor follows the coordinator)."""
+
+    async def async_added_to_hass(self) -> None:
+        """Take the state from before a restart until the device is heard from."""
+        last = await self.async_get_last_sensor_data()
+        if last is not None and last.native_value in SLEEP_STATES:
+            self._restored = str(last.native_value)
         await super().async_added_to_hass()
 
 

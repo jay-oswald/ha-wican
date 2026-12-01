@@ -33,6 +33,9 @@ from .const import (
     API_RESTART_PATH,
     API_RTC_SYNC_PATH,
     API_SETTINGS_PATH,
+    API_SLEEP_KEEP_AWAKE_PATH,
+    API_SLEEP_NOW_PATH,
+    API_SLEEP_PATH,
     API_STATUS_PATH,
     AUTH_PREFLIGHT_TIMEOUT,
     AUTH_TOKEN_MAX_LENGTH,
@@ -47,7 +50,11 @@ from .const import (
     LOGGER_STATUS_PATH,
     MAX_API_COMPONENT_NAME_LENGTH,
     MAX_API_COMPONENTS,
+    MAX_API_ERROR_BODY_CHARS,
     MAX_API_RESPONSE_BYTES,
+    COMPONENT_SLEEP_MANAGER,
+    SLEEP_REQUEST_BY,
+    SLEEP_REQUESTS_PROBE_KEY,
 )
 from .exceptions import MeatPiApiAuthError, MeatPiApiConnectionError, MeatPiApiError
 from .helpers import async_read_capped
@@ -91,6 +98,9 @@ class DeviceCapabilities:
 
     api_level: int = API_LEVEL_LEGACY
     components: frozenset[str] = field(default_factory=frozenset)
+    # The firmware takes sleep requests (keep awake, sleep now, a wake
+    # time: 6.0.0-beta.17). Read from GET /api/sleep, not from a version.
+    sleep_requests: bool = False
 
     @property
     def has_http_api(self) -> bool:
@@ -200,6 +210,7 @@ class MeatPiApiClient:
                         f"Device API {method} {path} failed with "
                         f"HTTP {response.status}: {text[:200]}",
                         status=response.status,
+                        body=text[:MAX_API_ERROR_BODY_CHARS],
                     )
                 return text, response.headers
         except TimeoutError as err:
@@ -305,15 +316,64 @@ class MeatPiApiClient:
         else:
             components = self._parse_components(settings)
 
+        return await self._async_v6_capabilities(components)
+
+    async def _async_v6_capabilities(
+        self, components: frozenset[str],
+    ) -> DeviceCapabilities | None:
+        """The capabilities of a V6 device with these components.
+
+        Asks one more thing of a device that has a sleep manager: whether
+        its firmware takes sleep requests. None when the device was lost
+        over that request (the caller keeps what it knew).
+        """
+        sleep_requests = False
+        if COMPONENT_SLEEP_MANAGER in components:
+            answered = await self._async_probe_sleep_requests()
+            if answered is None:
+                return None
+            sleep_requests = answered
+
         capabilities = DeviceCapabilities(
-            api_level=API_LEVEL_V6, components=components,
+            api_level=API_LEVEL_V6,
+            components=components,
+            sleep_requests=sleep_requests,
         )
         _LOGGER.debug(
-            "Capability probe of %s: V6 API with %d components",
+            "Capability probe of %s: V6 API with %d components%s",
             self._base,
             len(components),
+            ", takes sleep requests" if sleep_requests else "",
         )
         return capabilities
+
+    async def _async_probe_sleep_requests(self) -> bool | None:
+        """Ask whether the firmware takes sleep requests (GET /api/sleep).
+
+        A firmware that does (6.0.0-beta.17) reports its keep-awake lease
+        there. True or False for a device that answered, None when it was
+        lost between two probe requests. A 401 is raised, as everywhere in
+        the probe.
+        """
+        try:
+            sleep = await self._request(
+                "GET", API_SLEEP_PATH, request_timeout=API_PROBE_TIMEOUT,
+            )
+        except MeatPiApiConnectionError as err:
+            _LOGGER.debug(
+                "Capability probe of %s: device lost mid-probe (%s)",
+                self._base,
+                err,
+            )
+            return None
+        except MeatPiApiAuthError:
+            raise
+        except MeatPiApiError as err:
+            _LOGGER.debug(
+                "Capability probe of %s: no sleep status (%s)", self._base, err,
+            )
+            return False
+        return isinstance(sleep, dict) and SLEEP_REQUESTS_PROBE_KEY in sleep
 
     def _parse_components(self, settings: Any) -> frozenset[str]:
         """Extract the firmware component names from a /api/settings body.
@@ -409,6 +469,50 @@ class MeatPiApiClient:
     async def async_restart(self) -> None:
         """Reboot the device (POST /api/restart)."""
         await self._request("POST", API_RESTART_PATH)
+
+    async def async_keep_awake(self, seconds: int) -> None:
+        """Keep the device awake for ``seconds`` (POST /api/sleep/keep_awake).
+
+        A lease on the device: its sleep delay does not put it to sleep
+        while the lease runs, a low battery still does. It ends by itself,
+        and this call again replaces it. Raises MeatPiApiError with the
+        status for a refusal: 409 while the device is going to sleep, 404
+        or 405 on a firmware before 6.0.0-beta.17.
+        """
+        await self._request_text(
+            "POST",
+            API_SLEEP_KEEP_AWAKE_PATH,
+            request_timeout=API_PROBE_TIMEOUT,
+            json_body={"seconds": seconds, "by": SLEEP_REQUEST_BY},
+        )
+
+    async def async_keep_awake_end(self) -> None:
+        """End the keep-awake lease now (DELETE /api/sleep/keep_awake)."""
+        await self._request_text(
+            "DELETE", API_SLEEP_KEEP_AWAKE_PATH, request_timeout=API_PROBE_TIMEOUT,
+        )
+
+    async def async_sleep(self, wake_after: int | None = None) -> None:
+        """Put the device to sleep (POST /api/sleep/now).
+
+        With ``wake_after`` (seconds, 10 to 7 days) it wakes after that
+        time, or earlier when the battery voltage rises above its wake
+        voltage; without one it wakes by that voltage only. Raises
+        MeatPiApiError with the status and the device's reason in ``body``
+        for a refusal: 409 without a wake time while the battery is not
+        under the wake voltage, 409 while firmware is being written, 400
+        for a wake time out of range, 404 or 405 on a firmware before
+        6.0.0-beta.17.
+        """
+        body: dict[str, Any] = {"by": SLEEP_REQUEST_BY}
+        if wake_after is not None:
+            body["wake_after_s"] = wake_after
+        await self._request_text(
+            "POST",
+            API_SLEEP_NOW_PATH,
+            request_timeout=API_PROBE_TIMEOUT,
+            json_body=body,
+        )
 
     async def async_sync_time(self) -> None:
         """Trigger an on-demand SNTP sync (POST /api/rtc/sync).

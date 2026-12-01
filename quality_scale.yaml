@@ -431,8 +431,12 @@ integration_characteristics:
       device_class: "connectivity"
 
     - platform: button
-      entities: "Restart, Sync time"
-      notes: "Capability-gated: created only on devices whose HTTP-API probe finds the V6 control surface (Sync time additionally requires the rtc_manager component)"
+      entities: "Restart, Sync time, Sleep now"
+      notes: "Capability-gated: created only on devices whose HTTP-API probe finds the V6 control surface (Sync time additionally requires the rtc_manager component, Sleep now the sleep requests of firmware 6.0.0-beta.17)"
+
+    - platform: switch
+      entities: "Keep awake"
+      notes: "Capability-gated on the sleep requests (firmware 6.0.0-beta.17). An intent: Home Assistant holds a short keep-awake lease on the device and renews it while the switch is on (2026-12-01)"
       
   communication:
     protocol: "HTTP webhooks (telemetry, all firmware) + device HTTP API (control/discovery, firmware V6+)"
@@ -498,7 +502,7 @@ core_submission:
     - priority: low
       item: "Expand control entities (switch/number via the capability framework; generic action buttons once the firmware exposes an invoke endpoint)"
       effort: "2-3 days"
-      impact: "More device control options (button platform shipped 2026-07-10)"
+      impact: "More device control options (button platform shipped 2026-07-10, the Keep awake switch 2026-12-01)"
       
   recommendation: |
     Integration is production-ready and meets Silver level requirements with strong 

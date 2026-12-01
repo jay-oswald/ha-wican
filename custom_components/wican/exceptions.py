@@ -31,13 +31,21 @@ class MeatPiApiError(MeatPiError):
     ``status`` carries the HTTP status code when the failure was an
     HTTP-level error from a reachable device (None for transport errors),
     so callers can react to specific codes (e.g. 404 = route not
-    implemented by this firmware).
+    implemented by this firmware). ``body`` carries the start of the
+    device's answer to such an error: a refusal says why in it (a 409 of
+    the sleep routes, for one).
     """
 
-    def __init__(self, *args: object, status: int | None = None) -> None:
+    def __init__(
+        self,
+        *args: object,
+        status: int | None = None,
+        body: str | None = None,
+    ) -> None:
         """Initialize the error, optionally recording the HTTP status."""
         super().__init__(*args)
         self.status = status
+        self.body = body
 
 
 class MeatPiApiConnectionError(MeatPiApiError):

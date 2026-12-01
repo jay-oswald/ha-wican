@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 import hashlib
 from http import HTTPStatus
 import ipaddress
@@ -48,14 +49,21 @@ from .const import (
     GPX_CARD_FILE,
     FRONTEND_STATIC_URL,
     DATA_FRONTEND_REGISTERED,
+    ATTR_DURATION,
     ATTR_HOURS,
+    ATTR_WAKE_AFTER,
     COMPONENT_DATA_LOGGER,
     DEFAULT_GPX_HOURS,
     GPX_DIR,
     GPX_MAX_PAGES,
     GPX_PAGE_POINTS,
+    KEEP_AWAKE_MAX_HOURS,
     MAX_GPX_HOURS,
+    SERVICE_KEEP_AWAKE,
     SERVICE_SAVE_GPX,
+    SERVICE_SLEEP,
+    WAKE_AFTER_MAX_SECONDS,
+    WAKE_AFTER_MIN_SECONDS,
     CONF_DEVICE_TYPE,
     CONF_HELD_BY_EARLIER_RELEASE,
     CONF_HELD_WEBHOOK_REV,
@@ -115,11 +123,13 @@ from .history import (
 from .models import MeatPiRuntimeData
 from .param_loader import async_update_params_from_github
 from .removed_webhooks import async_get_removed_webhooks, async_release_webhook_at
+from .sleep import KeepAwake, async_request_sleep
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from homeassistant.core import HomeAssistant
+    from homeassistant.helpers.typing import ConfigType
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -128,8 +138,13 @@ PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
     Platform.BUTTON,
     Platform.DEVICE_TRACKER,
+    Platform.SWITCH,
     Platform.UPDATE,
 ]
+
+# The integration is set up from config entries only; async_setup exists to
+# register the actions once, whether or not an entry is loaded.
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 # Type alias for config entry with runtime data
 MeatPiConfigEntry = ConfigEntry[MeatPiRuntimeData]
@@ -1063,6 +1078,12 @@ def _check_minimum_firmware(hass: HomeAssistant, entry: MeatPiConfigEntry) -> No
     )
 
 
+async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
+    """Register the integration's actions (once, with or without an entry)."""
+    _async_setup_services(hass)
+    return True
+
+
 async def async_setup_entry(  # noqa: C901, PLR0915
     hass: HomeAssistant,
     entry: MeatPiConfigEntry,
@@ -1144,6 +1165,9 @@ async def async_setup_entry(  # noqa: C901, PLR0915
         device_vpn_ip=_validated_vpn_ip(entry.data.get("vpn_ip")),
         device_profile=device_profile,
     )
+    # The keep-awake lease Home Assistant may hold on this device (wanted
+    # through the Keep awake switch or the keep_awake action).
+    entry.runtime_data.keep_awake = KeepAwake(hass, entry)
 
     # Perform first refresh to initialize coordinator
     # For push-based WiCAN, this succeeds immediately with empty data
@@ -1253,6 +1277,10 @@ async def async_setup_entry(  # noqa: C901, PLR0915
         # for cars on the road via WireGuard/Tailscale).
         _update_vpn_state(hass, entry, data)
 
+        # A keep-awake lease that is wanted and that the device does not
+        # hold (it restarted, or the request found it asleep) is set now.
+        _keep_awake_on_push(entry)
+
         # A device that pushes is clearly awake. If the capability probe has
         # never reached it (device was asleep/unreachable at setup), retry
         # now — rate-limited — so it still gains its control entities.
@@ -1330,6 +1358,8 @@ async def async_unload_entry(
     # to pushes.
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
+        if entry.runtime_data.keep_awake is not None:
+            entry.runtime_data.keep_awake.async_shutdown()
         _cancel_history_followup(entry.runtime_data)
         webhook.async_unregister(hass, entry.runtime_data.webhook_id)
         _clear_webhook_repair(hass, entry)
@@ -2288,6 +2318,43 @@ SAVE_GPX_SCHEMA = vol.Schema(
     },
 )
 
+# ---- sleep requests (firmware 6.0.0-beta.17) -------------------------------------
+
+
+def _time_between(minimum: timedelta, maximum: timedelta) -> Any:
+    """A validator: a duration inside the two bounds, as a timedelta."""
+
+    def _validate(value: timedelta) -> timedelta:
+        if not minimum <= value <= maximum:
+            msg = (
+                f"must be between {int(minimum.total_seconds())} and "
+                f"{int(maximum.total_seconds())} seconds"
+            )
+            raise vol.Invalid(msg)
+        return value
+
+    return vol.All(cv.positive_time_period, _validate)
+
+
+SLEEP_SCHEMA = vol.Schema(
+    {
+        vol.Required("device_id"): cv.string,
+        vol.Optional(ATTR_WAKE_AFTER): _time_between(
+            timedelta(seconds=WAKE_AFTER_MIN_SECONDS),
+            timedelta(seconds=WAKE_AFTER_MAX_SECONDS),
+        ),
+    },
+)
+
+KEEP_AWAKE_SCHEMA = vol.Schema(
+    {
+        vol.Required("device_id"): cv.string,
+        vol.Required(ATTR_DURATION): _time_between(
+            timedelta(seconds=1), timedelta(hours=KEEP_AWAKE_MAX_HOURS),
+        ),
+    },
+)
+
 _GPX_SEGMENT = re.compile(r"<trkseg>.*?</trkseg>", re.DOTALL)
 
 
@@ -2391,8 +2458,47 @@ async def _async_integration_version(hass: HomeAssistant) -> str:
     return str(integration.version or "0")
 
 
+def _keep_awake_on_push(entry: MeatPiConfigEntry) -> None:
+    """The device pushed: a wanted keep-awake lease it does not hold is set."""
+    keep_awake = entry.runtime_data.keep_awake
+    if keep_awake is not None:
+        keep_awake.async_on_push()
+
+
+def _async_setup_sleep_services(hass: HomeAssistant) -> None:
+    """Register the two sleep actions once (firmware 6.0.0-beta.17)."""
+    if hass.services.has_service(DOMAIN, SERVICE_SLEEP):
+        return
+
+    async def _async_sleep(call: ServiceCall) -> None:
+        entry = _entry_for_device(hass, call.data["device_id"])
+        wake_after: timedelta | None = call.data.get(ATTR_WAKE_AFTER)
+        await async_request_sleep(
+            hass,
+            entry,
+            int(wake_after.total_seconds()) if wake_after is not None else None,
+        )
+
+    async def _async_keep_awake(call: ServiceCall) -> None:
+        entry = _entry_for_device(hass, call.data["device_id"])
+        keep_awake = entry.runtime_data.keep_awake
+        if keep_awake is None:  # pragma: no cover  (set with the runtime data)
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="api_not_available",
+            )
+        await keep_awake.async_start(call.data[ATTR_DURATION])
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_SLEEP, _async_sleep, schema=SLEEP_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_KEEP_AWAKE, _async_keep_awake, schema=KEEP_AWAKE_SCHEMA,
+    )
+
+
 def _async_setup_services(hass: HomeAssistant) -> None:
-    """Register the integration's services once (the first entry's setup)."""
+    """Register the integration's services once (async_setup, and the first entry's setup)."""
+    _async_setup_sleep_services(hass)
     if hass.services.has_service(DOMAIN, SERVICE_SAVE_GPX):
         return
 

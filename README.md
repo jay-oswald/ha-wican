@@ -59,6 +59,9 @@ WiCAN adapter with the following entities:
 | `device_tracker` | Location | GPS location of the device/vehicle, where GPS data is available. |
 | `update` | Firmware | Shows available WiCAN firmware from GitHub and installs it over the air. |
 | `button` | Restart, Sync time | Control buttons backed by the device HTTP API. Created automatically on firmware V6+ devices (Sync time requires the RTC component); not shown on older firmware. |
+| `sensor` | Sleep state | Awake, Going to sleep or Asleep, as the device says it in its pushes; the attributes name the cause and the times. Firmware 6.0.0-beta.17 or later, see [Sleep](#sleep-keep-the-device-awake-put-it-to-sleep). |
+| `switch` | Keep awake | On: the device is not put to sleep by its sleep delay. Firmware 6.0.0-beta.17 or later. |
+| `button` | Sleep now | Puts the device to sleep. Firmware 6.0.0-beta.17 or later. |
 | `button` | Refresh integration definitions | On every device: downloads the latest PID parameter definitions and device catalog from GitHub, then reloads the integration to apply them. Use it when a newly added parameter should show up immediately. It refreshes downloaded definition data only — it does not communicate with the device. |
 
 Dynamic PID sensors are named from the raw OBD-II keys provided by the device,
@@ -450,6 +453,80 @@ device as a GPX 1.1 track (`GET /api/logger/gpx`) and saves it under
 `<config>/www/wican/`, where it is served as `/local/wican/<file>.gpx`;
 the service response carries the path, the URL and the point count. The
 device's Logger page offers the same download.
+
+## Sleep: keep the device awake, put it to sleep
+
+A WiCAN goes to sleep by itself a few minutes after the engine stops (the
+battery voltage drops under its sleep voltage) and wakes when the engine
+starts. With firmware **6.0.0-beta.17** or later Home Assistant can take
+part in that. The entities below appear by themselves on such a device and
+not on older firmware.
+
+**Sleep state** (sensor): `Awake`, `Going to sleep` or `Asleep`. The device
+says in every push what it is about to do, and sends one last push at the
+moment it goes to sleep, so `Asleep` and the Connected sensor turning off
+come at once instead of after minutes of silence. Attributes: `cause` (the
+battery under the sleep voltage, the battery critically low, asked for),
+`sleeps_at`, `wakes_at` (for a sleep with a wake time) and
+`kept_awake_until`. A device that goes quiet without saying so (out of
+Wi-Fi range, a power cut) shows as unknown, not as asleep.
+
+**Keep awake** (switch): while it is on, the device's sleep delay does not
+put it to sleep. A critically low battery still does (under 11.9 V for 5
+minutes): the switch cannot flatten the car's battery. Home Assistant asks
+the device for 15 minutes at a time and renews that every 5 minutes, so a
+Home Assistant that is shut down or loses the device lets it sleep again
+within 15 minutes. The switch says what you want, not what the device does
+at this moment: it stays on while the device is asleep or out of reach, and
+the device is kept awake from its next push on. It does not wake a
+sleeping device.
+
+**Sleep now** (button): the device goes to sleep a few seconds later,
+whatever its own sleep setting says, and wakes when the battery voltage
+rises above its wake-up voltage (the engine starts). While the engine runs
+or a charger is connected that voltage is there already and nothing would
+wake the device, so it refuses and the message says to use the action with
+a wake time.
+
+Two actions do the same with a time:
+
+| Action | Fields | What it does |
+|---|---|---|
+| `wican.sleep` | `device_id`, `wake_after` (optional, 10 seconds to 7 days) | Puts the device to sleep. With `wake_after` it wakes by itself after that time, or earlier when the battery voltage rises above the wake-up voltage. A sleep asked for while that voltage is already there wakes on the voltage only after the battery has dropped and risen again. A keep-awake ends with it. |
+| `wican.keep_awake` | `device_id`, `duration` (up to 7 days) | Keeps the device awake for that time: the Keep awake switch is on until then. Switch it off to end it early. |
+
+The device refuses a sleep without a wake time while its battery is not
+under the wake-up voltage, and any sleep while firmware is being written;
+the error names the reason.
+
+```yaml
+automation:
+  - alias: "Keep the WiCAN awake while the car charges"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.charger_connected
+        to: "on"
+    actions:
+      - action: switch.turn_on
+        target:
+          entity_id: switch.wican_keep_awake
+
+  - alias: "Let it sleep for half an hour between two looks at the battery"
+    triggers:
+      - trigger: state
+        entity_id: sensor.wican_sleep_state
+        to: "countdown"
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.charger_connected
+        state: "on"
+    actions:
+      - action: wican.sleep
+        data:
+          device_id: <the WiCAN device>
+          wake_after:
+            minutes: 30
+```
 
 ## Use cases
 

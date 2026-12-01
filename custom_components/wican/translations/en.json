@@ -106,6 +106,36 @@
       },
       "uptime": {
         "name": "Uptime"
+      },
+      "sleep_state": {
+        "name": "Sleep state",
+        "state": {
+          "awake": "Awake",
+          "countdown": "Going to sleep",
+          "asleep": "Asleep"
+        },
+        "state_attributes": {
+          "cause": {
+            "name": "Cause",
+            "state": {
+              "none": "Nothing",
+              "delay": "Battery under the sleep voltage",
+              "critical": "Battery critically low",
+              "request": "Asked for",
+              "guard": "Restarts on a low battery",
+              "test": "Test"
+            }
+          },
+          "sleeps_at": {
+            "name": "Goes to sleep at"
+          },
+          "wakes_at": {
+            "name": "Wakes at"
+          },
+          "kept_awake_until": {
+            "name": "Kept awake until"
+          }
+        }
       }
     },
     "binary_sensor": {
@@ -131,6 +161,19 @@
       },
       "catch_up_history": {
         "name": "Catch up history"
+      },
+      "sleep_now": {
+        "name": "Sleep now"
+      }
+    },
+    "switch": {
+      "keep_awake": {
+        "name": "Keep awake",
+        "state_attributes": {
+          "until": {
+            "name": "Until"
+          }
+        }
       }
     },
     "device_tracker": {
@@ -203,6 +246,18 @@
     },
     "device_auth_required": {
       "message": "The device asks for its admin password. Open Settings > Devices & services and enter it where the MeatPi integration asks to re-authenticate."
+    },
+    "sleep_not_supported": {
+      "message": "The device's firmware cannot be kept awake or put to sleep by Home Assistant. It needs firmware {minimum} or later."
+    },
+    "sleep_needs_wake_time": {
+      "message": "The device did not go to sleep: its battery is not under the wake-up voltage (the engine is running or a charger is connected), so nothing would wake it again. Use the action \"Put to sleep\" with a wake time."
+    },
+    "sleep_firmware_busy": {
+      "message": "The device did not go to sleep: firmware is being written (its own, the OBD chip's or an ECU's). Try again when that is done."
+    },
+    "sleep_already_asleep": {
+      "message": "The device did not take the request: it is going to sleep already, or has not finished starting."
     }
   },
   "services": {
@@ -217,6 +272,34 @@
         "hours": {
           "name": "Hours back",
           "description": "How many hours back the track reaches, up to 30 days."
+        }
+      }
+    },
+    "sleep": {
+      "name": "Put to sleep",
+      "description": "Puts the device to sleep a few seconds from now, whatever its own sleep setting says. It wakes when its battery voltage rises above the wake-up voltage (the engine starts), and after the wake time when one is given. A keep-awake that Home Assistant holds ends with it. Needs firmware 6.0.0-beta.17 or later.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The MeatPi device to put to sleep."
+        },
+        "wake_after": {
+          "name": "Wake after",
+          "description": "The device wakes by itself after this time (10 seconds to 7 days). Needed while the engine runs or a charger is connected: the battery voltage that would wake the device is there already, and it wakes on that voltage only after the battery has dropped and risen again."
+        }
+      }
+    },
+    "keep_awake": {
+      "name": "Keep awake",
+      "description": "Keeps the device awake for a time: its sleep delay does not put it to sleep until the time is over. A critically low battery still does. The same as the Keep awake switch, which shows on for that time; switch it off to end it early. A device that is asleep or out of reach is kept awake from the moment it sends data again. Needs firmware 6.0.0-beta.17 or later.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The MeatPi device to keep awake."
+        },
+        "duration": {
+          "name": "For",
+          "description": "How long to keep it awake (up to 7 days)."
         }
       }
     }

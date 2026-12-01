@@ -27,6 +27,14 @@ Key building blocks:
   device of an entry an earlier release made (schema 1.3 and its
   migration). Going quiet and pushing again are logged once each at info
   level.
+- `test_sleep_requests.py`: the sleep requests of firmware 6.0.0-beta.17.
+  What the pushes say about sleep kept across pushes, the Sleep state
+  sensor (a device that says it goes to sleep is away at once, at info
+  level), the Keep awake switch and the `keep_awake` action (a short lease,
+  renewed, kept as an intent while the device is away), the Sleep now
+  button and the `sleep` action with the device's refusals, and none of it
+  on a firmware without the requests. The simulator serves the three
+  routes (`SimulatedDeviceApi.sleep_requests`).
 - `test_push_reply.py`: settings in the push reply. The revision, when a
   body is sent, the five-minute repeat, a pinned device, the revision in a
   registration, quiet registrations after a push, diagnostics.
