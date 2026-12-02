@@ -31,13 +31,21 @@ class MeatPiApiError(MeatPiError):
     ``status`` carries the HTTP status code when the failure was an
     HTTP-level error from a reachable device (None for transport errors),
     so callers can react to specific codes (e.g. 404 = route not
-    implemented by this firmware).
+    implemented by this firmware). ``body`` carries the start of the
+    device's answer to such an error: a refusal says why in it (a 409 of
+    the sleep routes, for one).
     """
 
-    def __init__(self, *args: object, status: int | None = None) -> None:
+    def __init__(
+        self,
+        *args: object,
+        status: int | None = None,
+        body: str | None = None,
+    ) -> None:
         """Initialize the error, optionally recording the HTTP status."""
         super().__init__(*args)
         self.status = status
+        self.body = body
 
 
 class MeatPiApiConnectionError(MeatPiApiError):
@@ -46,6 +54,15 @@ class MeatPiApiConnectionError(MeatPiApiError):
     Distinguished from plain MeatPiApiError (an HTTP-level failure from a
     reachable device) so the capability probe can keep last-known-good
     capabilities when a device is merely asleep or offline.
+    """
+
+
+class MeatPiApiAuthError(MeatPiApiError):
+    """The device asks for its admin password, or refused the app token (HTTP 401).
+
+    A device with the admin password on answers 401 to every request that
+    carries neither the password nor a valid app token. It is reachable and
+    it is firmware V6: not a legacy device, and not one that is away.
     """
 
 

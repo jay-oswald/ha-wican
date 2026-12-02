@@ -20,10 +20,12 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .catalog import async_refresh_device_catalog
-from .const import DOMAIN, SIGNAL_CAPABILITIES_UPDATED
+from .const import DOMAIN, SIGNAL_CAPABILITIES_UPDATED, SLEEP_NOW_KEY
 from .entity import MeatPiEntity
 from .exceptions import MeatPiApiConnectionError, MeatPiApiError
+from .helpers import api_command_error
 from .param_loader import async_force_params_refresh
+from .sleep import async_request_sleep
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -31,7 +33,7 @@ if TYPE_CHECKING:
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
     from . import MeatPiConfigEntry
-    from .api import MeatPiApiClient
+    from .api import DeviceCapabilities, MeatPiApiClient
 
 _LOGGER = logging.getLogger(__name__)
 PARALLEL_UPDATES = 0
@@ -80,6 +82,37 @@ CATCH_UP_HISTORY_DESCRIPTION = ButtonEntityDescription(
 )
 CATCH_UP_HISTORY_COMPONENT = "data_logger"
 
+# Sleep requests (firmware 6.0.0-beta.17): put the device to sleep now. It
+# wakes by its battery voltage; a wake time goes with the `sleep` action.
+SLEEP_NOW_DESCRIPTION = ButtonEntityDescription(
+    key=SLEEP_NOW_KEY,
+    translation_key=SLEEP_NOW_KEY,
+    entity_category=EntityCategory.CONFIG,
+)
+
+
+def _own_class_buttons(
+    config_entry: MeatPiConfigEntry,
+    capabilities: DeviceCapabilities,
+    added_keys: set[str],
+) -> list[ButtonEntity]:
+    """The buttons with a class of their own this device can have and has not.
+
+    Each sits behind what it needs: the data logger for the catch-up, the
+    sleep requests (firmware 6.0.0-beta.17) for Sleep now.
+    """
+    buttons: list[ButtonEntity] = []
+    if (
+        CATCH_UP_HISTORY_DESCRIPTION.key not in added_keys
+        and capabilities.has_component(CATCH_UP_HISTORY_COMPONENT)
+    ):
+        buttons.append(
+            MeatPiCatchUpHistoryButton(config_entry, CATCH_UP_HISTORY_DESCRIPTION),
+        )
+    if SLEEP_NOW_DESCRIPTION.key not in added_keys and capabilities.sleep_requests:
+        buttons.append(MeatPiSleepNowButton(config_entry, SLEEP_NOW_DESCRIPTION))
+    return buttons
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -120,14 +153,9 @@ async def async_setup_entry(
                 continue
             new_entities.append(MeatPiButtonEntity(config_entry, description))
             added_keys.add(description.key)
-        if (
-            CATCH_UP_HISTORY_DESCRIPTION.key not in added_keys
-            and capabilities.has_component(CATCH_UP_HISTORY_COMPONENT)
-        ):
-            new_entities.append(
-                MeatPiCatchUpHistoryButton(config_entry, CATCH_UP_HISTORY_DESCRIPTION),
-            )
-            added_keys.add(CATCH_UP_HISTORY_DESCRIPTION.key)
+        for button in _own_class_buttons(config_entry, capabilities, added_keys):
+            new_entities.append(button)
+            added_keys.add(button.entity_description.key)
         if new_entities:
             _LOGGER.debug(
                 "Adding %d control button(s) for %s",
@@ -221,6 +249,29 @@ class MeatPiCatchUpHistoryButton(MeatPiEntity, ButtonEntity):
             )
 
 
+class MeatPiSleepNowButton(MeatPiEntity, ButtonEntity):
+    """Put the device to sleep now.
+
+    The device goes to sleep a few seconds after the press, whatever its
+    own sleep setting says, and wakes when its battery voltage rises above
+    the wake voltage (the engine starts). With the engine running or a
+    charger connected that voltage is there already and nothing would wake
+    the device: it refuses then, and the message says to use the `sleep`
+    action with a wake time. A keep-awake that Home Assistant holds is
+    given up with the press.
+    """
+
+    __slots__ = ()
+
+    @callback
+    def _async_handle_event(self, webhook_id: str, data: dict[str, str]) -> None:
+        """Handle webhook event (this button carries no push state)."""
+
+    async def async_press(self) -> None:
+        """Ask the device to go to sleep."""
+        await async_request_sleep(self.hass, self.config_entry)
+
+
 class MeatPiButtonEntity(MeatPiEntity, ButtonEntity):
     """A control button backed by the device HTTP API."""
 
@@ -257,8 +308,6 @@ class MeatPiButtonEntity(MeatPiEntity, ButtonEntity):
                 translation_placeholders={"error": str(err)},
             ) from err
         except MeatPiApiError as err:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="api_command_failed",
-                translation_placeholders={"error": str(err)},
-            ) from err
+            # A 401 among them: the device asks for its admin password,
+            # or its app token is no longer valid (the user is asked).
+            raise api_command_error(self.hass, self.config_entry, err) from err

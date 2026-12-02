@@ -27,9 +27,24 @@ Key building blocks:
   device of an entry an earlier release made (schema 1.3 and its
   migration). Going quiet and pushing again are logged once each at info
   level.
+- `test_sleep_requests.py`: the sleep requests of firmware 6.0.0-beta.17.
+  What the pushes say about sleep kept across pushes, the Sleep state
+  sensor (a device that says it goes to sleep is away at once, at info
+  level), the Keep awake switch and the `keep_awake` action (a short lease,
+  renewed, kept as an intent while the device is away), the Sleep now
+  button and the `sleep` action with the device's refusals, and none of it
+  on a firmware without the requests. The simulator serves the three
+  routes (`SimulatedDeviceApi.sleep_requests`).
 - `test_push_reply.py`: settings in the push reply. The revision, when a
   body is sent, the five-minute repeat, a pinned device, the revision in a
   registration, quiet registrations after a push, diagnostics.
+- `test_device_auth.py`: a device with its admin password on (firmware
+  6.0.0-beta.16, GitHub issue #1106). The simulator's password mode
+  (`SimulatedDeviceApi.password`, its app tokens and `auth_seen`, the
+  Authorization header of every request): a 401 is not legacy firmware, the
+  reauthentication flow, the password exchanged for an app token and never
+  stored, the token on every request to the device and on none to GitHub, a
+  refused token, the removal.
 - `test_device_simulation.py` / `test_device_chaos.py` /
   `test_hardening.py` — the hardened-telemetry and failure-injection
   suites.

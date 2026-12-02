@@ -28,6 +28,7 @@ from .const import (
     MIN_DEVICE_STALE_SECONDS,
     WICAN_DATA_UPDATE_INTERVAL,
 )
+from .sleep import DeviceSleep, updated_sleep
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -82,6 +83,8 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._data_gaps: list[tuple[float, float]] = []
         self._key_cap_warned = False
         self._keep_last_values = self._keep_last_values_option()
+        # What the device last said about sleep (firmware 6.0.0-beta.17).
+        self._sleep = DeviceSleep()
 
         super().__init__(
             hass,
@@ -95,6 +98,11 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def last_push(self) -> datetime | None:
         """When the device last pushed data (None before the first push)."""
         return self._last_push
+
+    @property
+    def sleep(self) -> DeviceSleep:
+        """What the device last said about sleep in its pushes."""
+        return self._sleep
 
     def take_data_gaps(self) -> list[tuple[float, float]]:
         """Hand over the silences that ended since the last call."""
@@ -186,6 +194,12 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._last_push is None:
             # No push received yet; stay available while waiting for the device.
             return self._data
+
+        if self._sleep.asleep:
+            # The device said itself that it went to sleep (its last push):
+            # away until it pushes again, however short the time since. It
+            # was logged when that push came.
+            raise UpdateFailed("The device said that it went to sleep")
 
         threshold = self.staleness_threshold()
         elapsed = (dt_util.utcnow() - self._last_push).total_seconds()
@@ -318,9 +332,14 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     MAX_COORDINATOR_KEYS,
                 )
 
+        # What the push says about sleep, before anything is notified: the
+        # entities read it.
+        was_asleep = self._sleep.asleep
+        self._sleep = updated_sleep(self._sleep, data.get("status"), dt_util.utcnow())
+
         # Record the push time so the health-check can detect a stale device.
         self._last_push = dt_util.utcnow()
-        if not self.last_update_success:
+        if not self.last_update_success and not self._sleep.asleep:
             _LOGGER.info("%s is pushing again", self.config_entry.title)
 
         # Notify all entities that data has been updated (also marks the
@@ -335,7 +354,33 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "Unexpected error while notifying entities of new WiCAN data",
             )
 
+        if self._sleep.asleep:
+            self._async_note_asleep(first=not was_asleep)
+
         return resumed_after_gap
+
+    @callback
+    def _async_note_asleep(self, *, first: bool) -> None:
+        """The device said in this push that it goes to sleep.
+
+        It is away from this push on, not after the minutes of silence the
+        health-check waits for, and the entities follow at once. Said once,
+        at info level: a device that goes to sleep does what it should.
+        """
+        if first:
+            wakes_at = self._sleep.wakes_at
+            _LOGGER.info(
+                "%s went to sleep (%s); it wakes %s",
+                self.config_entry.title,
+                self._sleep.cause,
+                f"at {wakes_at.isoformat(timespec='seconds')} or by its battery voltage"
+                if wakes_at is not None
+                else "by its battery voltage",
+            )
+        self.last_update_success = False
+        self.last_exception = UpdateFailed("The device said that it went to sleep")
+        # (this class's async_update_listeners contains a failing listener)
+        self.async_update_listeners()
 
     def _validate_device_identity(self, data: dict[str, Any]) -> None:
         """Ensure device identity hasn't changed.

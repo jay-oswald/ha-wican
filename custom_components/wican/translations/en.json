@@ -29,6 +29,26 @@
       "zeroconf_confirm": {
         "title": "Discovered MeatPi device",
         "description": "Do you want to add the MeatPi device **{name}** at `{url}` to Home Assistant?"
+      },
+      "auth": {
+        "title": "Device password",
+        "description": "The MeatPi device **{name}** has its admin password switched on, so it refuses every request without it.\n\nEnter the device's admin password (the one its web interface asks for).",
+        "data": {
+          "password": "Admin password of the device"
+        },
+        "data_description": {
+          "password": "It is sent to the device once, to get a key (an app token) that Home Assistant keeps and uses from then on. The password itself is not stored."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Device password",
+        "description": "The MeatPi device **{name}** asks for its admin password: it was switched on or changed on the device, or the key Home Assistant held was revoked there. Until it is given, the data the device sends still arrives, but the control buttons, the history catch-up, the firmware update and the webhook registration do not work.\n\nEnter the device's admin password (the one its web interface asks for).",
+        "data": {
+          "password": "Admin password of the device"
+        },
+        "data_description": {
+          "password": "It is sent to the device once, to get a key (an app token) that Home Assistant keeps and uses from then on. The password itself is not stored."
+        }
       }
     },
     "abort": {
@@ -36,14 +56,19 @@
       "reconfigure_successful": "[%key:common::config_flow::abort::reconfigure_successful%]",
       "no_host": "The discovered device did not provide a usable network address.",
       "not_wican": "The discovered service is not a MeatPi device.",
-      "no_url_available": "Home Assistant has no address the device could push to. Check that Home Assistant is connected to the network, or set the Local network URL under Settings > System > Network, then retry setup."
+      "no_url_available": "Home Assistant has no address the device could push to. Check that Home Assistant is connected to the network, or set the Local network URL under Settings > System > Network, then retry setup.",
+      "reauth_successful": "Home Assistant now holds a key for this device. The device's password was not stored."
     },
     "create_entry": {
       "default": "To send events to Home Assistant, you will need to set up a webhook.\n\nOpen the device's web interface and go to *Settings → Services → Automation → Webhooks*\n\nEnable *Webhooks* and fill in the following webhook in the URL field:\n\n`{webhook_url}`\n\nHome Assistant also registers this automatically when it can reach the device. See [the documentation]({docs_url}) for further details."
     },
     "error": {
       "device_mismatch": "Device ID mismatch. Expected {expected}, got {actual}. The device may have been replaced or the configuration is pointing to a different device. Please delete and reconfigure this integration.",
-      "unknown": "Unknown error occurred"
+      "unknown": "Unknown error occurred",
+      "invalid_auth": "The device refused this password.",
+      "cannot_connect": "The device did not answer. It may be asleep or out of range: try again when it is awake.",
+      "firmware_too_old": "This firmware cannot give Home Assistant a key of its own. Update the device to 6.0.0-beta.16 or later (from its web interface), or switch its admin password off.",
+      "tokens_full": "The device already holds eight app tokens. Revoke one on the device, or change its admin password (that revokes all of them), then try again."
     }
   },
   "options": {
@@ -81,6 +106,36 @@
       },
       "uptime": {
         "name": "Uptime"
+      },
+      "sleep_state": {
+        "name": "Sleep state",
+        "state": {
+          "awake": "Awake",
+          "countdown": "Going to sleep",
+          "asleep": "Asleep"
+        },
+        "state_attributes": {
+          "cause": {
+            "name": "Cause",
+            "state": {
+              "none": "Nothing",
+              "delay": "Battery under the sleep voltage",
+              "critical": "Battery critically low",
+              "request": "Asked for",
+              "guard": "Restarts on a low battery",
+              "test": "Test"
+            }
+          },
+          "sleeps_at": {
+            "name": "Goes to sleep at"
+          },
+          "wakes_at": {
+            "name": "Wakes at"
+          },
+          "kept_awake_until": {
+            "name": "Kept awake until"
+          }
+        }
       }
     },
     "binary_sensor": {
@@ -106,6 +161,22 @@
       },
       "catch_up_history": {
         "name": "Catch up history"
+      },
+      "sleep_now": {
+        "name": "Sleep now"
+      }
+    },
+    "switch": {
+      "keep_awake": {
+        "name": "Keep awake",
+        "state_attributes": {
+          "until": {
+            "name": "Until"
+          },
+          "polling": {
+            "name": "Polling the car"
+          }
+        }
       }
     },
     "device_tracker": {
@@ -175,6 +246,21 @@
     },
     "gpx_no_points": {
       "message": "No GPS fix was recorded in the last {hours} hour(s). The GPS parameters are recorded with Store and forward on the device."
+    },
+    "device_auth_required": {
+      "message": "The device asks for its admin password. Open Settings > Devices & services and enter it where the MeatPi integration asks to re-authenticate."
+    },
+    "sleep_not_supported": {
+      "message": "The device's firmware cannot be kept awake or put to sleep by Home Assistant. It needs firmware {minimum} or later."
+    },
+    "sleep_needs_wake_time": {
+      "message": "The device did not go to sleep: its battery is not under the wake-up voltage (the engine is running or a charger is connected), so nothing would wake it again. Use the action \"Put to sleep\" with a wake time."
+    },
+    "sleep_firmware_busy": {
+      "message": "The device did not go to sleep: firmware is being written (its own, the OBD chip's or an ECU's). Try again when that is done."
+    },
+    "sleep_already_asleep": {
+      "message": "The device did not take the request: it is going to sleep already, or has not finished starting."
     }
   },
   "services": {
@@ -189,6 +275,38 @@
         "hours": {
           "name": "Hours back",
           "description": "How many hours back the track reaches, up to 30 days."
+        }
+      }
+    },
+    "sleep": {
+      "name": "Put to sleep",
+      "description": "Puts the device to sleep a few seconds from now, whatever its own sleep setting says. It wakes when its battery voltage rises above the wake-up voltage (the engine starts), and after the wake time when one is given. A keep-awake that Home Assistant holds ends with it. Needs firmware 6.0.0-beta.17 or later.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The MeatPi device to put to sleep."
+        },
+        "wake_after": {
+          "name": "Wake after",
+          "description": "The device wakes by itself after this time (10 seconds to 7 days). Needed while the engine runs or a charger is connected: the battery voltage that would wake the device is there already, and it wakes on that voltage only after the battery has dropped and risen again."
+        }
+      }
+    },
+    "keep_awake": {
+      "name": "Keep awake",
+      "description": "Keeps the device awake for a time: its sleep delay does not put it to sleep until the time is over, and the car stays polled meanwhile. A critically low battery still puts it to sleep. The same as the Keep awake switch, which shows on for that time; switch it off to end it early. A device that is asleep or out of reach is kept awake from the moment it sends data again. Needs firmware 6.0.0-beta.17 or later.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The MeatPi device to keep awake."
+        },
+        "duration": {
+          "name": "For",
+          "description": "How long to keep it awake (up to 7 days)."
+        },
+        "poll": {
+          "name": "Keep polling the car",
+          "description": "On (the default): the device goes on asking the car for values while it is kept awake, also while the battery is under its sleep voltage, where it would pause by itself. Off: awake only, for a download or a look at its page; the car is left alone under the sleep voltage."
         }
       }
     }
