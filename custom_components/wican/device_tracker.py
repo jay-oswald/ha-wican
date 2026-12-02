@@ -18,6 +18,7 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
+    CONF_HAS_REPORTED_GPS,
     DOMAIN,
     GPS_ACCURACY_THRESHOLD,
     MAX_GPS_LATITUDE,
@@ -28,6 +29,8 @@ from .const import (
 from .coordinator import MeatPiDataUpdateCoordinator
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
     from . import MeatPiConfigEntry
@@ -49,22 +52,70 @@ def _as_finite_float(value: Any) -> float | None:
     return result if isfinite(result) else None
 
 
+def _has_valid_gps(gps_data: Any) -> bool:
+    """Return True if gps_data contains a finite, in-range coordinate pair."""
+    if not isinstance(gps_data, dict):
+        return False
+    lat = _as_finite_float(gps_data.get("latitude"))
+    lon = _as_finite_float(gps_data.get("longitude"))
+    return (
+        lat is not None
+        and lon is not None
+        and MIN_GPS_LATITUDE <= lat <= MAX_GPS_LATITUDE
+        and MIN_GPS_LONGITUDE <= lon <= MAX_GPS_LONGITUDE
+    )
+
+
 async def async_setup_entry(
-    _hass: HomeAssistant,
+    hass: HomeAssistant,
     config_entry: MeatPiConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the device tracker platform.
 
-    Creates a single device_tracker entity that represents the GPS location
-    of the WiCAN device (typically mounted in a vehicle).
+    Creates a device_tracker entity immediately for products that support GPS
+    (or entries that have previously reported a valid GPS fix). For products
+    without GPS hardware (such as WiCAN OBD / USB), defer entity creation until
+    a valid GPS fix arrives or the device profile upgrades to a GPS-capable
+    product, avoiding a permanently unavailable tracker entity.
     """
+    runtime = config_entry.runtime_data
+    if runtime.device_profile.supports_gps or config_entry.data.get(
+        CONF_HAS_REPORTED_GPS,
+    ):
+        async_add_entities([MeatPiDeviceTrackerEntity(config_entry)])
+        _LOGGER.debug("Device tracker entity created for %s", config_entry.title)
+        return
 
-    # Always create the tracker entity - it will show as unavailable if no GPS data
-    entity = MeatPiDeviceTrackerEntity(config_entry)
-    async_add_entities([entity])
+    unsub: Callable[[], None] | None = None
 
-    _LOGGER.debug("Device tracker entity created for %s", config_entry.title)
+    @callback
+    def _unsubscribe() -> None:
+        nonlocal unsub
+        if unsub is not None:
+            remove = unsub
+            unsub = None
+            remove()
+
+    @callback
+    def _maybe_create_tracker() -> None:
+        data = runtime.coordinator.data or {}
+        has_gps = _has_valid_gps(data.get("gps"))
+        if not has_gps and not runtime.device_profile.supports_gps:
+            return
+        _unsubscribe()
+        if has_gps:
+            hass.config_entries.async_update_entry(
+                config_entry,
+                data={**config_entry.data, CONF_HAS_REPORTED_GPS: True},
+            )
+        async_add_entities([MeatPiDeviceTrackerEntity(config_entry)])
+        _LOGGER.debug(
+            "Device tracker entity lazily created for %s", config_entry.title,
+        )
+
+    unsub = runtime.coordinator.async_add_listener(_maybe_create_tracker)
+    config_entry.async_on_unload(_unsubscribe)
 
 
 class MeatPiDeviceTrackerEntity(
@@ -305,3 +356,11 @@ class MeatPiDeviceTrackerEntity(
                 self._attr_latitude,
                 self._attr_longitude,
             )
+
+        # If the entity was lazily created on a push that already updated
+        # coordinator.data, apply that fix now instead of waiting for the next
+        # push.
+        data = self.coordinator.data or {}
+        gps_data = data.get("gps")
+        if isinstance(gps_data, dict) and gps_data:
+            self._apply_gps_fix(gps_data)
