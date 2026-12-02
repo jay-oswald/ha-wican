@@ -9,7 +9,7 @@ from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
 )
-from homeassistant.const import EntityCategory
+from homeassistant.const import STATE_OFF, STATE_ON, EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.restore_state import RestoreEntity
 
@@ -94,10 +94,17 @@ class MeatPiBinarySensorEntity(MeatPiEntity, BinarySensorEntity, RestoreEntity):
 
     async def async_added_to_hass(self) -> None:
         """Restore entity state."""
-        # Restore last known state so logbook has a baseline before first push
+        # Restore last known state so logbook has a baseline before first push.
+        # Only on/off are known states: comparing against "on" would turn a
+        # restored "unavailable" or "unknown" into a fabricated "off", which
+        # happens on every restart while the device is offline.
         last_state = await self.async_get_last_state()
-        if last_state is not None and self._attr_is_on is None:
-            self._attr_is_on = last_state.state == "on"
+        if (
+            last_state is not None
+            and self._attr_is_on is None
+            and last_state.state in (STATE_ON, STATE_OFF)
+        ):
+            self._attr_is_on = last_state.state == STATE_ON
         await super().async_added_to_hass()
 
 
