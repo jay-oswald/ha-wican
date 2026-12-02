@@ -7,9 +7,12 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from homeassistant.const import CONF_WEBHOOK_ID
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from pytest_homeassistant_custom_component.common import (
+    mock_restore_cache_with_extra_data,
+)
 
 from custom_components.wican.const import DOMAIN
 
@@ -1069,3 +1072,74 @@ async def test_changed_pid_config_persists_without_new_pid(
 
     entry = hass.config_entries.async_get_entry(mock_config_entry.entry_id)
     assert entry.data["config"]["coolant"]["unit"] == "°C"
+
+
+async def test_new_pid_seeded_on_first_webhook_without_refresh(
+    hass: HomeAssistant,
+    hass_client,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """A newly discovered PID gets its initial value and state_class on the first push."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    client = await hass_client()
+    webhook_id = mock_config_entry.data[CONF_WEBHOOK_ID]
+    resp = await client.post(
+        f"/api/webhook/{webhook_id}",
+        json={
+            "autopid_data": {"soc": 78.5, "gear": "D"},
+            "config": {
+                "soc": {"unit": "%", "class": "battery"},
+                "gear": {"unit": "none", "class": "none"},
+            },
+        },
+    )
+    assert resp.status in (200, 204)
+    await hass.async_block_till_done()
+
+    soc_state = hass.states.get("sensor.wican_device_soc")
+    assert soc_state is not None
+    assert soc_state.state == "78.5"
+    assert soc_state.attributes.get("state_class") == "measurement"
+
+    gear_state = hass.states.get("sensor.wican_device_gear")
+    assert gear_state is not None
+    assert gear_state.state == "D"
+    assert gear_state.attributes.get("state_class") is None
+
+
+async def test_restored_pid_keeps_restored_value_without_coordinator_data(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """A restored PID retains its stored value when coordinator.data has no autopid_data."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="WiCAN Device",
+        data={
+            **mock_config_entry.data,
+            "pid_keys": ["soc"],
+            "config": {"soc": {"unit": "%", "class": "battery"}},
+        },
+        options=mock_config_entry.options,
+        unique_id=mock_config_entry.unique_id,
+    )
+    mock_restore_cache_with_extra_data(
+        hass,
+        (
+            (
+                State("sensor.wican_device_soc", "72.0"),
+                {"native_value": 72.0, "native_unit_of_measurement": "%"},
+            ),
+        ),
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    soc_state = hass.states.get("sensor.wican_device_soc")
+    assert soc_state is not None
+    assert soc_state.state == "72.0"
+    assert soc_state.attributes.get("state_class") == "measurement"
