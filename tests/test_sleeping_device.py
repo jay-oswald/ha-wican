@@ -305,3 +305,52 @@ async def test_after_an_upgrade_a_changed_interval_is_still_an_error(
     assert CONF_HELD_BY_EARLIER_RELEASE not in entry.data
     assert any("Failed to register webhook" in m for m in _loud(caplog))
     assert _unreachable_issue(hass, entry) is not None
+
+
+async def test_http_error_from_device_holding_settings_is_an_error(
+    hass: HomeAssistant,
+    hass_client: Any,
+    aioclient_mock: Any,
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A reachable device that answers HTTP 500 is not asleep and must be reported."""
+    caplog.set_level(logging.INFO, logger="custom_components.wican")
+    sim = _device(hass, hass_client, aioclient_mock)
+    entry = await sim.async_setup(real_registration=True)
+    await sim.push_and_settle(sim.status())
+    assert sim.api is not None
+
+    freezer.tick(timedelta(hours=8))
+    sim.api.mode = "error"
+    caplog.clear()
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    loud = _loud(caplog)
+    assert any("HTTP 500" in m for m in loud)
+    assert any("Failed to register webhook" in m for m in loud)
+    assert not any("already holds these webhook settings" in m for m in _info(caplog))
+    assert _unreachable_issue(hass, entry) is not None
+
+
+async def test_http_error_after_upgrade_is_still_an_error(
+    hass: HomeAssistant,
+    hass_client: Any,
+    aioclient_mock: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An upgraded entry whose device answers HTTP 500 must not be treated as asleep."""
+    caplog.set_level(logging.INFO, logger="custom_components.wican")
+    sim = _device(hass, hass_client, aioclient_mock)
+    assert sim.api is not None
+    sim.api.mode = "error"
+
+    entry = await sim.async_setup(real_registration=True, minor_version=2)
+
+    loud = _loud(caplog)
+    assert any("HTTP 500" in m for m in loud)
+    assert any("Failed to register webhook" in m for m in loud)
+    assert not any("an earlier version" in m for m in _info(caplog))
+    assert _unreachable_issue(hass, entry) is not None
