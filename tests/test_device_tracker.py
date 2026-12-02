@@ -12,7 +12,30 @@ from homeassistant.helpers import entity_registry as er
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.wican.const import DOMAIN
+from custom_components.wican.const import (
+    CONF_DEVICE_TYPE,
+    CONF_HAS_REPORTED_GPS,
+    DOMAIN,
+)
+from custom_components.wican.devices import (
+    DEVICE_TYPE_ESPNETLINK,
+    DEVICE_TYPE_GENERIC,
+    DEVICE_TYPE_WICAN,
+    DEVICE_TYPE_WICAN_PRO,
+    DEVICE_TYPE_WICAN_USB,
+)
+
+
+@pytest.fixture
+def gps_config_entry(mock_config_entry: MockConfigEntry) -> MockConfigEntry:
+    """Return a config entry for a GPS-capable device (WiCAN Pro)."""
+    return MockConfigEntry(
+        domain=mock_config_entry.domain,
+        title=mock_config_entry.title,
+        data={**mock_config_entry.data, "hw_version": "WiCAN-Pro"},
+        options=mock_config_entry.options,
+        unique_id=mock_config_entry.unique_id,
+    )
 
 
 @pytest.fixture
@@ -36,11 +59,11 @@ def mock_gps_data():
 
 async def test_device_tracker_setup(
     hass: HomeAssistant,
-    mock_config_entry: MockConfigEntry,
+    gps_config_entry: MockConfigEntry,
 ) -> None:
-    """Test device tracker entity is created on setup."""
-    mock_config_entry.add_to_hass(hass)
-    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    """Test device tracker entity is created on setup for GPS-capable devices."""
+    gps_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(gps_config_entry.entry_id)
     await hass.async_block_till_done()
 
     # Verify device_tracker entity was created
@@ -89,11 +112,11 @@ async def test_device_tracker_gps_update(
 
 async def test_device_tracker_invalid_coordinates(
     hass: HomeAssistant,
-    mock_config_entry: MockConfigEntry,
+    gps_config_entry: MockConfigEntry,
 ) -> None:
     """Test device tracker handles invalid GPS coordinates."""
-    mock_config_entry.add_to_hass(hass)
-    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    gps_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(gps_config_entry.entry_id)
     await hass.async_block_till_done()
 
     # Send invalid GPS data
@@ -105,7 +128,7 @@ async def test_device_tracker_invalid_coordinates(
         },
     }
 
-    coordinator = mock_config_entry.runtime_data.coordinator
+    coordinator = gps_config_entry.runtime_data.coordinator
     coordinator.handle_webhook_data(invalid_gps_data)
     await hass.async_block_till_done()
 
@@ -117,11 +140,11 @@ async def test_device_tracker_invalid_coordinates(
 
 async def test_device_tracker_missing_gps_data(
     hass: HomeAssistant,
-    mock_config_entry: MockConfigEntry,
+    gps_config_entry: MockConfigEntry,
 ) -> None:
     """Test device tracker when GPS data is missing from webhook."""
-    mock_config_entry.add_to_hass(hass)
-    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    gps_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(gps_config_entry.entry_id)
     await hass.async_block_till_done()
 
     # Send webhook data without GPS
@@ -132,7 +155,7 @@ async def test_device_tracker_missing_gps_data(
         },
     }
 
-    coordinator = mock_config_entry.runtime_data.coordinator
+    coordinator = gps_config_entry.runtime_data.coordinator
     coordinator.handle_webhook_data(no_gps_data)
     await hass.async_block_till_done()
 
@@ -239,11 +262,11 @@ async def test_device_tracker_zone_matching(
 
 async def test_device_tracker_unique_id(
     hass: HomeAssistant,
-    mock_config_entry: MockConfigEntry,
+    gps_config_entry: MockConfigEntry,
 ) -> None:
     """Test device tracker has correct unique ID."""
-    mock_config_entry.add_to_hass(hass)
-    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    gps_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(gps_config_entry.entry_id)
     await hass.async_block_till_done()
 
     entity_registry = er.async_get(hass)
@@ -251,16 +274,16 @@ async def test_device_tracker_unique_id(
     
     entry = entity_registry.async_get(entity_id)
     assert entry is not None
-    assert entry.unique_id == f"{mock_config_entry.entry_id}_device_tracker"
+    assert entry.unique_id == f"{gps_config_entry.entry_id}_device_tracker"
 
 
 async def test_device_tracker_icon(
     hass: HomeAssistant,
-    mock_config_entry: MockConfigEntry,
+    gps_config_entry: MockConfigEntry,
 ) -> None:
     """Test device tracker has correct icon."""
-    mock_config_entry.add_to_hass(hass)
-    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    gps_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(gps_config_entry.entry_id)
     await hass.async_block_till_done()
 
     entity_id = "device_tracker.wican_device_location"
@@ -289,14 +312,14 @@ async def test_device_tracker_source_type(
 
 async def test_device_tracker_gps_restoration_value_errors(
     hass: HomeAssistant,
-    mock_config_entry: MockConfigEntry,
+    gps_config_entry: MockConfigEntry,
 ) -> None:
     """Test device tracker GPS restoration handles ValueError/TypeError."""
     from unittest.mock import Mock
     from custom_components.wican.device_tracker import MeatPiDeviceTrackerEntity
     
-    mock_config_entry.add_to_hass(hass)
-    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    gps_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(gps_config_entry.entry_id)
     await hass.async_block_till_done()
     
     entity_id = "device_tracker.wican_device_location"
@@ -331,15 +354,15 @@ async def test_device_tracker_gps_restoration_value_errors(
 
 async def test_device_tracker_gps_invalid_coordinate_logging(
     hass: HomeAssistant,
-    mock_config_entry: MockConfigEntry,
+    gps_config_entry: MockConfigEntry,
 ) -> None:
     """Test device tracker logs warning for invalid coordinates."""
-    mock_config_entry.add_to_hass(hass)
-    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    gps_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(gps_config_entry.entry_id)
     await hass.async_block_till_done()
     
     # Update coordinator with invalid coordinates
-    mock_config_entry.runtime_data.coordinator.data = {
+    gps_config_entry.runtime_data.coordinator.data = {
         "status": {
             "device_id": "test_device_123",
         },
@@ -348,8 +371,8 @@ async def test_device_tracker_gps_invalid_coordinate_logging(
             "longitude": 999.0,  # Invalid
         },
     }
-    mock_config_entry.runtime_data.coordinator.async_set_updated_data(
-        mock_config_entry.runtime_data.coordinator.data
+    gps_config_entry.runtime_data.coordinator.async_set_updated_data(
+        gps_config_entry.runtime_data.coordinator.data
     )
     await hass.async_block_till_done()
     
@@ -361,15 +384,15 @@ async def test_device_tracker_gps_invalid_coordinate_logging(
 
 async def test_device_tracker_gps_parse_error_logging(
     hass: HomeAssistant,
-    mock_config_entry: MockConfigEntry,
+    gps_config_entry: MockConfigEntry,
 ) -> None:
     """Test device tracker logs warning for GPS parse errors."""
-    mock_config_entry.add_to_hass(hass)
-    await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    gps_config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(gps_config_entry.entry_id)
     await hass.async_block_till_done()
     
     # Update coordinator with unparseable GPS data
-    mock_config_entry.runtime_data.coordinator.data = {
+    gps_config_entry.runtime_data.coordinator.data = {
         "status": {
             "device_id": "test_device_123",
         },
@@ -378,8 +401,8 @@ async def test_device_tracker_gps_parse_error_logging(
             "longitude": {"invalid": "type"},
         },
     }
-    mock_config_entry.runtime_data.coordinator.async_set_updated_data(
-        mock_config_entry.runtime_data.coordinator.data
+    gps_config_entry.runtime_data.coordinator.async_set_updated_data(
+        gps_config_entry.runtime_data.coordinator.data
     )
     await hass.async_block_till_done()
     
@@ -468,3 +491,162 @@ async def test_device_tracker_restore_accepts_valid_coordinates(
 
     assert entity.latitude == -37.81
     assert entity.longitude == 144.96
+
+
+@pytest.mark.parametrize(
+    "device_type",
+    [DEVICE_TYPE_WICAN, DEVICE_TYPE_WICAN_USB],
+)
+async def test_device_tracker_skipped_for_non_gps_device(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    device_type: str,
+) -> None:
+    """Non-GPS devices do not create a permanently unavailable tracker entity."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="WiCAN Device",
+        data={**mock_config_entry.data, CONF_DEVICE_TYPE: device_type},
+        options=mock_config_entry.options,
+        unique_id=f"{mock_config_entry.unique_id}_{device_type}",
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    entity_id = "device_tracker.wican_device_location"
+    assert hass.states.get(entity_id) is None
+
+    coordinator = entry.runtime_data.coordinator
+    # Status-only, non-dict GPS, and out-of-range GPS pushes must not create one.
+    for payload in (
+        {"status": {"device_id": "test_device_123", "batt_voltage": "12.5V"}},
+        {"status": {"device_id": "test_device_123"}, "gps": "not-a-dict"},
+        {
+            "status": {"device_id": "test_device_123"},
+            "gps": {"latitude": 999.0, "longitude": -122.4},
+        },
+    ):
+        coordinator.handle_webhook_data(payload)
+        await hass.async_block_till_done()
+        assert hass.states.get(entity_id) is None
+
+    # Unloading while still deferred cleans up the listener cleanly.
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize(
+    "device_type",
+    [DEVICE_TYPE_WICAN_PRO, DEVICE_TYPE_ESPNETLINK, DEVICE_TYPE_GENERIC],
+)
+async def test_device_tracker_eager_for_gps_device_types(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    device_type: str,
+) -> None:
+    """GPS-capable device profiles create the tracker eagerly on setup."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="GPS Device",
+        data={**mock_config_entry.data, CONF_DEVICE_TYPE: device_type},
+        options=mock_config_entry.options,
+        unique_id=f"{mock_config_entry.unique_id}_{device_type}",
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    state = hass.states.get("device_tracker.gps_device_location")
+    assert state is not None
+    assert state.state == STATE_UNAVAILABLE
+
+
+async def test_device_tracker_lazy_creation_persists_across_unavailable_restart(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_gps_data: dict,
+) -> None:
+    """A non-GPS profile that reports GPS creates the tracker and keeps it across restarts."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    entity_id = "device_tracker.wican_device_location"
+    assert hass.states.get(entity_id) is None
+
+    # First valid GPS fix creates the tracker and seeds coordinates immediately.
+    coordinator = mock_config_entry.runtime_data.coordinator
+    coordinator.handle_webhook_data(mock_gps_data)
+    await hass.async_block_till_done()
+
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == STATE_NOT_HOME
+    assert state.attributes["latitude"] == 37.7749
+    assert state.attributes["longitude"] == -122.4194
+    assert mock_config_entry.data.get(CONF_HAS_REPORTED_GPS) is True
+
+    # Simulate going unavailable (HA strips lat/lon attributes from restore cache).
+    coordinator.last_update_success = False
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == STATE_UNAVAILABLE
+
+    # Unload after lazy creation must not double-unsubscribe; setup recreates eagerly.
+    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    state = hass.states.get(entity_id)
+    assert state is not None
+
+
+async def test_device_tracker_created_when_profile_upgrades_to_gps_capable(
+    hass: HomeAssistant,
+    hass_client,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """A manually added entry upgraded to WiCAN Pro gets its tracker without a fix."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Manual Pro",
+        data={
+            "host": "http://192.168.1.100",
+            "webhook_id": "manual_pro_hook",
+        },
+        options=mock_config_entry.options,
+        unique_id="manual_pro_unique",
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    entity_id = "device_tracker.manual_pro_location"
+    assert hass.states.get(entity_id) is None
+
+    client = await hass_client()
+    # First push reports WiCAN-PRO hardware without GPS, upgrading device_profile.
+    resp = await client.post(
+        "/api/webhook/manual_pro_hook",
+        json={"status": {"hw_version": "WiCAN-PRO", "batt_voltage": "12.5V"}},
+    )
+    assert resp.status in (200, 204)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.device_profile.supports_gps is True
+
+    # Next push notifies listeners with the upgraded GPS-capable profile.
+    resp = await client.post(
+        "/api/webhook/manual_pro_hook",
+        json={"status": {"hw_version": "WiCAN-PRO", "batt_voltage": "12.6V"}},
+    )
+    assert resp.status in (200, 204)
+    await hass.async_block_till_done()
+
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == STATE_UNAVAILABLE
+    assert entry.data.get(CONF_HAS_REPORTED_GPS) is None

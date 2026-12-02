@@ -457,9 +457,10 @@ async def test_two_device_types_are_isolated(
     assert netlink.api.restart_calls == 1
     assert legacy.api.restart_calls == 0
 
-    # Telemetry stayed separate: only the ESPNetlink tracker got a GPS fix.
+    # Telemetry stayed separate: ESPNetlink got its GPS fix and the legacy
+    # WiCAN OBD (no GPS hardware) never created a tracker entity.
     assert hass.states.get(f"sensor.{legacy_prefix}_battery_voltage") is not None
     netlink_tracker = hass.states.get(f"device_tracker.{netlink_prefix}_location")
-    legacy_tracker = hass.states.get(f"device_tracker.{legacy_prefix}_location")
+    assert netlink_tracker is not None
     assert netlink_tracker.attributes.get("latitude") == pytest.approx(51.5)
-    assert legacy_tracker.attributes.get("latitude") is None
+    assert hass.states.get(f"device_tracker.{legacy_prefix}_location") is None
