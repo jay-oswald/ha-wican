@@ -15,7 +15,7 @@ import time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from aiohttp import ClientError, ClientResponseError
+from aiohttp import ClientError
 from aiohttp.web import Request, Response
 from homeassistant.components import webhook
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry
@@ -976,8 +976,9 @@ def _note_registration_unreachable(
     *,
     quiet: bool,
     holds_settings: bool,
+    device_answered: bool = False,
 ) -> None:
-    """Record that a registration could not reach the device, and say so.
+    """Record that a registration did not succeed, and say so.
 
     A device whose pushes keep arriving holds a webhook address that
     works, and it is handed its settings when it pushes: in the reply, or
@@ -987,37 +988,46 @@ def _note_registration_unreachable(
     release registered holds that release's settings, which upgrading the
     integration did not change: it pushes as it did before, and is handed
     these settings then. "The device will not push" would be wrong for
-    all three, so only a device that is silent and lacks its settings gets
-    the error and the repair issue.
+    all three, so only a device that is silent and lacks its settings —
+    or one that answered with an HTTP error — gets the error and the
+    repair issue.
     """
     runtime.registration_failed = True
-    if quiet or _device_is_pushing(runtime):
-        _LOGGER.log(
-            logging.DEBUG if quiet else logging.INFO,
-            "Could not reach %s to register the webhook (tried %s); it is "
+    if quiet:
+        _LOGGER.debug(
+            "Could not register the webhook on %s (tried %s); it is "
             "pushing, so its settings follow when it pushes",
             entry.title,
             endpoints,
         )
         return
-    if holds_settings:
-        _LOGGER.info(
-            "Could not reach %s to register the webhook (tried %s); it "
-            "already holds these webhook settings, so it pushes when it "
-            "wakes or comes back",
-            entry.title,
-            endpoints,
-        )
-        return
-    if entry.data.get(CONF_HELD_BY_EARLIER_RELEASE):
-        _LOGGER.info(
-            "Could not reach %s to register the webhook (tried %s); it "
-            "holds the webhook settings an earlier version of this "
-            "integration gave it, and is handed these when it next pushes",
-            entry.title,
-            endpoints,
-        )
-        return
+    if not device_answered:
+        if _device_is_pushing(runtime):
+            _LOGGER.info(
+                "Could not reach %s to register the webhook (tried %s); it is "
+                "pushing, so its settings follow when it pushes",
+                entry.title,
+                endpoints,
+            )
+            return
+        if holds_settings:
+            _LOGGER.info(
+                "Could not reach %s to register the webhook (tried %s); it "
+                "already holds these webhook settings, so it pushes when it "
+                "wakes or comes back",
+                entry.title,
+                endpoints,
+            )
+            return
+        if entry.data.get(CONF_HELD_BY_EARLIER_RELEASE):
+            _LOGGER.info(
+                "Could not reach %s to register the webhook (tried %s); it "
+                "holds the webhook settings an earlier version of this "
+                "integration gave it, and is handed these when it next pushes",
+                entry.title,
+                endpoints,
+            )
+            return
 
     _LOGGER.error(
         "Failed to register webhook after %d attempts. "
@@ -2133,13 +2143,15 @@ async def _async_register_webhook_on_device(  # noqa: C901, PLR0911, PLR0912, PL
     )
 
     # Retry loop with exponential backoff
+    device_answered = False
     for attempt in range(max_retries):
         try:
-            # Add timeout protection
-            async with asyncio.timeout(WEBHOOK_REGISTRATION_TIMEOUT):
-                # Try each endpoint candidate until one succeeds
-                for ep in endpoints:
-                    try:
+            # Give each endpoint candidate its own timeout budget so a
+            # hanging LAN address cannot starve a reachable mDNS or VPN
+            # fallback on the same attempt.
+            for ep in endpoints:
+                try:
+                    async with asyncio.timeout(WEBHOOK_REGISTRATION_TIMEOUT):
                         resp = await session.post(
                             str(ep),
                             json=payload,
@@ -2194,9 +2206,10 @@ async def _async_register_webhook_on_device(  # noqa: C901, PLR0911, PLR0912, PL
                                 note_device_auth_required(hass, entry)
                             return False
 
+                        device_answered = True
                         text = await resp.text()
                         _LOGGER.log(
-                            attempt_level,
+                            logging.DEBUG if quiet else logging.WARNING,
                             "Device webhook registration failed with HTTP %d at %s: %s (attempt %d/%d)",
                             resp.status,
                             ep,
@@ -2204,48 +2217,34 @@ async def _async_register_webhook_on_device(  # noqa: C901, PLR0911, PLR0912, PL
                             attempt + 1,
                             max_retries,
                         )
-                    except ClientError as err:
-                        # Keep trying other endpoints if one fails to resolve/connect
-                        _LOGGER.log(
-                            attempt_level,
-                            "Device webhook registration connection error at %s: %s (attempt %d/%d)",
-                            ep,
-                            err,
-                            attempt + 1,
-                            max_retries,
-                        )
+                except TimeoutError:
+                    # Keep trying other endpoints if one hangs
+                    _LOGGER.log(
+                        attempt_level,
+                        "Device webhook registration timeout at %s after %ds (attempt %d/%d)",
+                        ep,
+                        WEBHOOK_REGISTRATION_TIMEOUT,
+                        attempt + 1,
+                        max_retries,
+                    )
+                except ClientError as err:
+                    # Keep trying other endpoints if one fails to resolve/connect
+                    _LOGGER.log(
+                        attempt_level,
+                        "Device webhook registration connection error at %s: %s (attempt %d/%d)",
+                        ep,
+                        err,
+                        attempt + 1,
+                        max_retries,
+                    )
 
-                # No endpoint succeeded during this attempt
-                raise _WebhookEndpointsFailedError  # noqa: TRY301
+            # No endpoint succeeded during this attempt
+            raise _WebhookEndpointsFailedError  # noqa: TRY301
 
-        except TimeoutError:
-            _LOGGER.log(
-                attempt_level,
-                "Device webhook registration timeout after %ds (attempt %d/%d)",
-                WEBHOOK_REGISTRATION_TIMEOUT,
-                attempt + 1,
-                max_retries,
-            )
         except _WebhookEndpointsFailedError:
             _LOGGER.debug(
                 "All device endpoints failed for entry %s on attempt %d/%d",
                 entry.entry_id,
-                attempt + 1,
-                max_retries,
-            )
-        except ClientResponseError as err:
-            _LOGGER.log(
-                attempt_level,
-                "Device webhook registration HTTP error: %s (attempt %d/%d)",
-                err,
-                attempt + 1,
-                max_retries,
-            )
-        except ClientError as err:
-            _LOGGER.log(
-                attempt_level,
-                "Device webhook registration connection error: %s (attempt %d/%d)",
-                err,
                 attempt + 1,
                 max_retries,
             )
@@ -2271,6 +2270,7 @@ async def _async_register_webhook_on_device(  # noqa: C901, PLR0911, PLR0912, PL
         max_retries,
         quiet=quiet,
         holds_settings=holds_settings,
+        device_answered=device_answered,
     )
     return False
 
