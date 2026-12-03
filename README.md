@@ -89,7 +89,10 @@ with the next push. A device that holds its settings and sleeps through Home
 Assistant's start is logged at info level only: it pushes when it wakes. So is
 a device an earlier version of this integration registered, asleep at the first
 start after the upgrade: it holds that version's settings, pushes as it did
-before, and is given this version's when it next pushes.
+before, and is given this version's when it next pushes. A device that
+answers the registration with an HTTP error is neither asleep nor away: that is
+an error whatever settings the device holds, with a repair issue that names the
+status and the address that answered.
 
 If you would rather keep seeing the last readings while the device is away, turn
 on **Keep the last values while the device is offline** for that device (see

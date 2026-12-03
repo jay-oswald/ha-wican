@@ -354,3 +354,92 @@ async def test_http_error_after_upgrade_is_still_an_error(
     assert any("Failed to register webhook" in m for m in loud)
     assert not any("an earlier version" in m for m in _info(caplog))
     assert _unreachable_issue(hass, entry) is not None
+
+
+async def test_an_http_error_has_a_repair_issue_that_names_the_answer(
+    hass: HomeAssistant,
+    hass_client: Any,
+    aioclient_mock: Any,
+    freezer: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A device that answered is not called unreachable: both say what it answered."""
+    sim = _device(hass, hass_client, aioclient_mock)
+    entry = await sim.async_setup(real_registration=True)
+    await sim.push_and_settle(sim.status())
+    assert sim.api is not None
+
+    freezer.tick(timedelta(hours=8))
+    sim.api.mode = "forbidden"
+    caplog.clear()
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    errors = [m for m in _loud(caplog) if "Failed to register webhook" in m]
+    assert len(errors) == 1
+    assert "answered with HTTP 403" in errors[0]
+    assert "powered on" not in errors[0]
+
+    issue = _unreachable_issue(hass, entry)
+    assert issue is not None
+    assert issue.translation_key == "webhook_registration_refused"
+    placeholders = issue.translation_placeholders
+    assert placeholders is not None
+    assert set(placeholders) == {"device", "status", "address"}
+    assert placeholders["status"] == "403"
+    assert placeholders["address"].endswith("/api/webhook")
+    assert placeholders["address"] in errors[0]
+
+
+async def test_a_device_that_cannot_be_reached_keeps_the_unreachable_text(
+    hass: HomeAssistant,
+    hass_client: Any,
+    aioclient_mock: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """No answer at all: the error and the issue ask to check the device and the network."""
+    sim = _device(hass, hass_client, aioclient_mock)
+    assert sim.api is not None
+    sim.api.mode = "offline"
+
+    entry = await sim.async_setup(real_registration=True)
+
+    errors = [m for m in _loud(caplog) if "Failed to register webhook" in m]
+    assert len(errors) == 1
+    assert "powered on" in errors[0]
+    assert "answered with HTTP" not in errors[0]
+
+    issue = _unreachable_issue(hass, entry)
+    assert issue is not None
+    assert issue.translation_key == "webhook_registration_failed"
+    assert issue.translation_placeholders is not None
+    assert set(issue.translation_placeholders) == {"device", "endpoints"}
+
+
+async def test_a_pushing_device_that_refuses_is_an_error_until_it_pushes(
+    hass: HomeAssistant,
+    hass_client: Any,
+    aioclient_mock: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Its pushes arrive, yet it refuses a new interval: its settings do not follow."""
+    caplog.set_level(logging.INFO, logger="custom_components.wican")
+    sim = _device(hass, hass_client, aioclient_mock)
+    entry = await sim.async_setup(real_registration=True)
+    await sim.push_and_settle(sim.status())
+    assert sim.api is not None
+    sim.api.mode = "error"
+    caplog.clear()
+
+    hass.config_entries.async_update_entry(entry, options={CONF_POST_INTERVAL: 30})
+    await hass.async_block_till_done()
+
+    assert any("answered with HTTP 500" in m for m in _loud(caplog))
+    assert not any("its settings follow" in m for m in _info(caplog))
+    issue = _unreachable_issue(hass, entry)
+    assert issue is not None
+    assert issue.translation_key == "webhook_registration_refused"
+
+    # The issue closes with the next push, as the unreachable one does.
+    await sim.push_and_settle(sim.status())
+    assert _unreachable_issue(hass, entry) is None

@@ -235,6 +235,10 @@ rules:
       Assistant starts holds them: that is logged at info level only); it
       is cleared on the next successful registration, on the next push or
       on unload.
+      A device that answers the registration with an HTTP error is there
+      and refuses: that raises the issue whatever the device holds, with a
+      text of its own (webhook_registration_refused) that names the status
+      and the address that answered (test_sleeping_device.py).
       A second one (https_only_server) says that a device without TLS
       (WiCAN OBD, WiCAN USB) cannot push to a Home Assistant whose own web
       server has SSL on; it clears once a plain-http address exists again

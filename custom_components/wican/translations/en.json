@@ -199,6 +199,10 @@
       "title": "MeatPi device unreachable",
       "description": "Home Assistant could not reach the device \"{device}\" to register its webhook (tried: {endpoints}), and the device is not sending data either.\n\nPlease check that:\n\n1. The device is powered on and connected to the network.\n2. Home Assistant can reach the device at the address above.\n3. The device firewall allows connections on port 80.\n\nA device that is asleep needs no action: the issue clears automatically once the device sends data again or the registration succeeds."
     },
+    "webhook_registration_refused": {
+      "title": "{device} refused its webhook settings",
+      "description": "The device \"{device}\" answered when Home Assistant registered its webhook, but with an error (HTTP {status} from {address}), so it may not send its data to Home Assistant.\n\nPlease check that:\n\n1. The address still belongs to this device. While a device is away, the network may hand its address to another machine.\n2. The device runs a firmware this integration supports.\n\nThe Home Assistant log shows what the device answered. The issue clears automatically once the registration succeeds or the device sends data again."
+    },
     "https_only_server": {
       "title": "{device} cannot push to Home Assistant over HTTPS",
       "description": "Home Assistant's own web server has SSL turned on (`ssl_certificate` under `http:` in configuration.yaml), so it answers over HTTPS only. The device \"{device}\" has no HTTPS support and can only push to a plain http address, so its data cannot reach Home Assistant and its entities stay unavailable.\n\nTo use this device, let a reverse proxy serve HTTPS (for example the NGINX Home Assistant SSL proxy add-on) and leave Home Assistant's own web server on plain http. A WiCAN PRO is not affected: it pushes over HTTPS.\n\nThe issue clears automatically once Home Assistant has a plain http address again."

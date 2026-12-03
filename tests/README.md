@@ -26,7 +26,8 @@ Key building blocks:
   be given is logged at info level, without the repair issue; so is the
   device of an entry an earlier release made (schema 1.3 and its
   migration). Going quiet and pushing again are logged once each at info
-  level.
+  level. A device that answers the registration with an HTTP error is an
+  error whatever it holds, with a repair issue that names the answer.
 - `test_sleep_requests.py`: the sleep requests of firmware 6.0.0-beta.17.
   What the pushes say about sleep kept across pushes, the Sleep state
   sensor (a device that says it goes to sleep is away at once, at info

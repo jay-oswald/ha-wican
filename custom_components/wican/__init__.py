@@ -673,19 +673,33 @@ def _raise_webhook_repair(
     hass: HomeAssistant,
     entry: MeatPiConfigEntry,
     endpoints: str,
+    refusal: tuple[int, str] | None = None,
 ) -> None:
-    """Surface a repair issue when the device cannot be reached to register."""
+    """Surface a repair issue when the webhook could not be registered.
+
+    One issue with two texts: the device could not be reached, or it
+    answered with an HTTP error (``refusal``: the status, and the address
+    that answered). Both use the same issue id, so whatever closes the
+    one closes the other.
+    """
+    translation_key = "webhook_registration_failed"
+    placeholders = {"device": entry.title, "endpoints": endpoints}
+    if refusal is not None:
+        status, address = refusal
+        translation_key = "webhook_registration_refused"
+        placeholders = {
+            "device": entry.title,
+            "status": str(status),
+            "address": address,
+        }
     ir.async_create_issue(
         hass,
         DOMAIN,
         _webhook_repair_issue_id(entry),
         is_fixable=False,
         severity=ir.IssueSeverity.ERROR,
-        translation_key="webhook_registration_failed",
-        translation_placeholders={
-            "device": entry.title,
-            "endpoints": endpoints,
-        },
+        translation_key=translation_key,
+        translation_placeholders=placeholders,
     )
 
 
@@ -976,7 +990,7 @@ def _note_registration_unreachable(
     *,
     quiet: bool,
     holds_settings: bool,
-    device_answered: bool = False,
+    refusal: tuple[int, str] | None = None,
 ) -> None:
     """Record that a registration did not succeed, and say so.
 
@@ -988,9 +1002,13 @@ def _note_registration_unreachable(
     release registered holds that release's settings, which upgrading the
     integration did not change: it pushes as it did before, and is handed
     these settings then. "The device will not push" would be wrong for
-    all three, so only a device that is silent and lacks its settings —
-    or one that answered with an HTTP error — gets the error and the
-    repair issue.
+    all three, so only a device that is silent and lacks its settings
+    gets the error and the repair issue.
+
+    A device that answered with an HTTP error (``refusal``: the status,
+    and the address that answered) is there and refuses. It gets both
+    whatever it holds, and both say what it answered: "cannot be reached"
+    would be wrong for it.
     """
     runtime.registration_failed = True
     if quiet:
@@ -1001,7 +1019,7 @@ def _note_registration_unreachable(
             endpoints,
         )
         return
-    if not device_answered:
+    if refusal is None:
         if _device_is_pushing(runtime):
             _LOGGER.info(
                 "Could not reach %s to register the webhook (tried %s); it is "
@@ -1029,19 +1047,29 @@ def _note_registration_unreachable(
             )
             return
 
-    _LOGGER.error(
-        "Failed to register webhook after %d attempts. "
-        "Device may not send updates to Home Assistant. "
-        "Please check: 1) Device is powered on and connected to network, "
-        "2) Home Assistant can reach device at %s, "
-        "3) Device firewall allows connections on port 80",
-        attempts,
-        endpoints,
-    )
+    if refusal is None:
+        _LOGGER.error(
+            "Failed to register webhook after %d attempts. "
+            "Device may not send updates to Home Assistant. "
+            "Please check: 1) Device is powered on and connected to network, "
+            "2) Home Assistant can reach device at %s, "
+            "3) Device firewall allows connections on port 80",
+            attempts,
+            endpoints,
+        )
+    else:
+        _LOGGER.error(
+            "Failed to register webhook after %d attempts: the device "
+            "answered with HTTP %d at %s. It is there and refuses the "
+            "webhook settings, so it may not send updates to Home Assistant",
+            attempts,
+            refusal[0],
+            refusal[1],
+        )
     # The retries can outlive the entry (unload clears the repair issue);
     # never raise one for an entry that is no longer this lifecycle.
     if getattr(entry, "runtime_data", None) is runtime:
-        _raise_webhook_repair(hass, entry, endpoints)
+        _raise_webhook_repair(hass, entry, endpoints, refusal)
 
 
 def _firmware_repair_issue_id(entry: MeatPiConfigEntry) -> str:
@@ -2143,7 +2171,7 @@ async def _async_register_webhook_on_device(  # noqa: C901, PLR0911, PLR0912, PL
     )
 
     # Retry loop with exponential backoff
-    device_answered = False
+    refusal: tuple[int, str] | None = None
     for attempt in range(max_retries):
         try:
             # Give each endpoint candidate its own timeout budget so a
@@ -2206,7 +2234,7 @@ async def _async_register_webhook_on_device(  # noqa: C901, PLR0911, PLR0912, PL
                                 note_device_auth_required(hass, entry)
                             return False
 
-                        device_answered = True
+                        refusal = (resp.status, str(ep))
                         text = await resp.text()
                         _LOGGER.log(
                             logging.DEBUG if quiet else logging.WARNING,
@@ -2270,7 +2298,7 @@ async def _async_register_webhook_on_device(  # noqa: C901, PLR0911, PLR0912, PL
         max_retries,
         quiet=quiet,
         holds_settings=holds_settings,
-        device_answered=device_answered,
+        refusal=refusal,
     )
     return False
 
