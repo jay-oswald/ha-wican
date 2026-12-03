@@ -56,7 +56,7 @@ WiCAN adapter with the following entities:
 | `binary_sensor` | Bluetooth Enabled | Diagnostic BLE status. |
 | `binary_sensor` | Connected | Whether the device is currently sending data. Always available: it turns off when the device goes quiet (asleep, out of Wi-Fi range) and back on with the next push. |
 | `sensor` | Last seen | When the device last sent data. Always available, so you can tell how old the other readings are. |
-| `device_tracker` | Location | GPS location of the device/vehicle, where GPS data is available. |
+| `device_tracker` | Location | GPS location of the device/vehicle. Created for a device with GPS (WiCAN PRO, ESPNetlink). A device without GPS (WiCAN OBD-II, WiCAN USB) gets it only if it ever reports a position; the Location entity an earlier version made for such a device, which never had a position, is removed. |
 | `update` | Firmware | Shows available WiCAN firmware from GitHub and installs it over the air. |
 | `button` | Restart, Sync time | Control buttons backed by the device HTTP API. Created automatically on firmware V6+ devices (Sync time requires the RTC component); not shown on older firmware. |
 | `sensor` | Sleep state | Awake, Going to sleep or Asleep, as the device says it in its pushes; the attributes name the cause and the times. Firmware 6.0.0-beta.17 or later, see [Sleep](#sleep-keep-the-device-awake-put-it-to-sleep). |

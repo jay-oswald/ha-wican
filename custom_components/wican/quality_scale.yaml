@@ -187,7 +187,10 @@ rules:
     status: exempt
     comment: >
       One device per config entry; no post-setup device enumeration. Dynamic
-      PID entities are added at runtime within the single device.
+      PID entities are added at runtime within the single device. So is the
+      Location tracker of a device without GPS (WiCAN OBD, WiCAN USB), should
+      it ever report a position; the tracker an earlier release made for
+      such a device is removed at setup (test_device_tracker.py).
   entity-category:
     status: done
   entity-device-class:

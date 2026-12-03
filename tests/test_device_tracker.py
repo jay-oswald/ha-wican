@@ -650,3 +650,124 @@ async def test_device_tracker_created_when_profile_upgrades_to_gps_capable(
     assert state is not None
     assert state.state == STATE_UNAVAILABLE
     assert entry.data.get(CONF_HAS_REPORTED_GPS) is None
+
+
+def _leftover_tracker(
+    hass: HomeAssistant, entry: MockConfigEntry, object_id: str,
+) -> str:
+    """Register the tracker a release before this one made for every entry."""
+    return er.async_get(hass).async_get_or_create(
+        "device_tracker",
+        DOMAIN,
+        f"{entry.entry_id}_device_tracker",
+        config_entry=entry,
+        suggested_object_id=object_id,
+    ).entity_id
+
+
+@pytest.mark.parametrize("hw_version", ["WiCAN-OBD", "WiCAN-USB"])
+async def test_leftover_tracker_of_a_device_without_gps_is_removed(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_gps_data: dict,
+    hw_version: str,
+) -> None:
+    """An install from before: the tracker that never had a position goes."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="WiCAN Device",
+        data={**mock_config_entry.data, "hw_version": hw_version},
+        options=mock_config_entry.options,
+        unique_id=mock_config_entry.unique_id,
+    )
+    entry.add_to_hass(hass)
+    entity_id = _leftover_tracker(hass, entry, "wican_device_location")
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    registry = er.async_get(hass)
+    assert registry.async_get(entity_id) is None
+    assert hass.states.get(entity_id) is None
+
+    # A position after all: the tracker is made again, under the same unique id.
+    entry.runtime_data.coordinator.handle_webhook_data(mock_gps_data)
+    await hass.async_block_till_done()
+
+    made = registry.async_get(entity_id)
+    assert made is not None
+    assert made.unique_id == f"{entry.entry_id}_device_tracker"
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == STATE_NOT_HOME
+
+
+async def test_leftover_tracker_stays_until_the_device_says_what_it_is(
+    hass: HomeAssistant,
+    hass_client,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """An entry that has not heard from its device may be a WiCAN PRO: nothing is removed."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Manual Pro",
+        data={
+            "host": "http://192.168.1.100",
+            "webhook_id": "manual_pro_hook",
+        },
+        options=mock_config_entry.options,
+        unique_id="manual_pro_unique",
+    )
+    entry.add_to_hass(hass)
+    # The user gave the entity a name of their own.
+    entity_id = _leftover_tracker(hass, entry, "my_car")
+    assert entity_id == "device_tracker.my_car"
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert er.async_get(hass).async_get(entity_id) is not None
+    assert hass.states.get(entity_id) is None
+
+    client = await hass_client()
+    for voltage in ("12.5V", "12.6V"):
+        resp = await client.post(
+            "/api/webhook/manual_pro_hook",
+            json={"status": {"hw_version": "WiCAN-PRO", "batt_voltage": voltage}},
+        )
+        assert resp.status in (200, 204)
+        await hass.async_block_till_done()
+
+    # The tracker of the PRO is the entity the user had, under its name.
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == STATE_UNAVAILABLE
+    assert hass.states.get("device_tracker.manual_pro_location") is None
+
+
+async def test_tracker_of_a_device_that_reported_a_position_is_kept(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """A position was reported once: the tracker is made at setup, whatever the profile says."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="WiCAN Device",
+        data={
+            **mock_config_entry.data,
+            "hw_version": "WiCAN-OBD",
+            CONF_HAS_REPORTED_GPS: True,
+        },
+        options=mock_config_entry.options,
+        unique_id=mock_config_entry.unique_id,
+    )
+    entry.add_to_hass(hass)
+    entity_id = _leftover_tracker(hass, entry, "wican_device_location")
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert er.async_get(hass).async_get(entity_id) is not None
+    state = hass.states.get(entity_id)
+    assert state is not None
+    assert state.state == STATE_UNAVAILABLE

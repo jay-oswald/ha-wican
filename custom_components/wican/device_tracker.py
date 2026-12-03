@@ -12,7 +12,9 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.device_tracker import TrackerEntity
 from homeassistant.components.device_tracker.const import SourceType
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -66,6 +68,43 @@ def _has_valid_gps(gps_data: Any) -> bool:
     )
 
 
+def _tracker_unique_id(config_entry: MeatPiConfigEntry) -> str:
+    """Return the unique id of an entry's Location tracker."""
+    return f"{config_entry.entry_id}_device_tracker"
+
+
+@callback
+def _remove_leftover_tracker(
+    hass: HomeAssistant, config_entry: MeatPiConfigEntry,
+) -> None:
+    """Remove the tracker an earlier release made for a device without GPS.
+
+    Every entry had a Location tracker before trackers were made for
+    devices with GPS only. On a WiCAN OBD or a WiCAN USB it never had a
+    position, and with nothing providing it any more Home Assistant lists
+    it as no longer provided, for the user to delete by hand.
+
+    It is removed once the device has said what it is. An entry that has
+    not heard from its device yet (added by hand, the car asleep) may turn
+    out to be a product with GPS, and keeps the entity it has. A tracker
+    made later, for a position that does arrive, takes the same unique id.
+    """
+    if not config_entry.data.get("hw_version"):
+        return
+    registry = er.async_get(hass)
+    entity_id = registry.async_get_entity_id(
+        Platform.DEVICE_TRACKER, DOMAIN, _tracker_unique_id(config_entry),
+    )
+    if entity_id is None:
+        return
+    registry.async_remove(entity_id)
+    _LOGGER.info(
+        "Removed %s: %s has no GPS, and the entity never had a position",
+        entity_id,
+        config_entry.title,
+    )
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: MeatPiConfigEntry,
@@ -86,6 +125,8 @@ async def async_setup_entry(
         async_add_entities([MeatPiDeviceTrackerEntity(config_entry)])
         _LOGGER.debug("Device tracker entity created for %s", config_entry.title)
         return
+
+    _remove_leftover_tracker(hass, config_entry)
 
     unsub: Callable[[], None] | None = None
 
@@ -140,7 +181,7 @@ class MeatPiDeviceTrackerEntity(
         self.webhook_id = config_entry.runtime_data.webhook_id
 
         # Unique ID based on config entry
-        self._attr_unique_id = f"{config_entry.entry_id}_device_tracker"
+        self._attr_unique_id = _tracker_unique_id(config_entry)
 
         # GPS state
         self._attr_latitude: float | None = None
