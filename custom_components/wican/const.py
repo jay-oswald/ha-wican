@@ -10,6 +10,7 @@ MANUFACTURER = "MeatPi"
 
 # Configuration
 CONF_DEVICE_TYPE = "device_type"
+CONF_HAS_REPORTED_GPS = "has_reported_gps"
 CONF_POST_INTERVAL = "post_interval"
 DEFAULT_POST_INTERVAL = 15  # seconds
 MIN_POST_INTERVAL = 1
