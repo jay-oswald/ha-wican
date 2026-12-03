@@ -56,9 +56,12 @@ WiCAN adapter with the following entities:
 | `binary_sensor` | Bluetooth Enabled | Diagnostic BLE status. |
 | `binary_sensor` | Connected | Whether the device is currently sending data. Always available: it turns off when the device goes quiet (asleep, out of Wi-Fi range) and back on with the next push. |
 | `sensor` | Last seen | When the device last sent data. Always available, so you can tell how old the other readings are. |
-| `device_tracker` | Location | GPS location of the device/vehicle, where GPS data is available. |
+| `device_tracker` | Location | GPS location of the device/vehicle. Created for a device with GPS (WiCAN PRO, ESPNetlink). A device without GPS (WiCAN OBD-II, WiCAN USB) gets it only if it ever reports a position; the Location entity an earlier version made for such a device, which never had a position, is removed. |
 | `update` | Firmware | Shows available WiCAN firmware from GitHub and installs it over the air. |
 | `button` | Restart, Sync time | Control buttons backed by the device HTTP API. Created automatically on firmware V6+ devices (Sync time requires the RTC component); not shown on older firmware. |
+| `sensor` | Sleep state | Awake, Going to sleep or Asleep, as the device says it in its pushes; the attributes name the cause and the times. Firmware 6.0.0-beta.17 or later, see [Sleep](#sleep-keep-the-device-awake-put-it-to-sleep). |
+| `switch` | Keep awake | On: the device is not put to sleep by its sleep delay. Firmware 6.0.0-beta.17 or later. |
+| `button` | Sleep now | Puts the device to sleep. Firmware 6.0.0-beta.17 or later. |
 | `button` | Refresh integration definitions | On every device: downloads the latest PID parameter definitions and device catalog from GitHub, then reloads the integration to apply them. Use it when a newly added parameter should show up immediately. It refreshes downloaded definition data only — it does not communicate with the device. |
 
 Dynamic PID sensors are named from the raw OBD-II keys provided by the device,
@@ -86,7 +89,10 @@ with the next push. A device that holds its settings and sleeps through Home
 Assistant's start is logged at info level only: it pushes when it wakes. So is
 a device an earlier version of this integration registered, asleep at the first
 start after the upgrade: it holds that version's settings, pushes as it did
-before, and is given this version's when it next pushes.
+before, and is given this version's when it next pushes. A device that
+answers the registration with an HTTP error is neither asleep nor away: that is
+an error whatever settings the device holds, with a repair issue that names the
+status and the address that answered.
 
 If you would rather keep seeing the last readings while the device is away, turn
 on **Keep the last values while the device is offline** for that device (see
@@ -221,6 +227,35 @@ Assistant answers over HTTPS only, so every webhook URL is an https one:
   Assistant's own web server on plain http and let a reverse proxy serve HTTPS
   (for example the NGINX Home Assistant SSL proxy add-on). Otherwise a repair
   issue tells you that the device cannot deliver its data.
+
+### A device with an admin password
+Firmware V6 has an optional admin password (set in the device's web
+interface). With it on, the device refuses every request without it: the
+webhook registration, the control buttons, the history catch-up, the GPS
+track and a firmware update from Home Assistant. The data the device sends
+by itself still arrives.
+
+Home Assistant asks for that password once and does not store it:
+
+- When a device is added, Home Assistant asks it whether it wants a password
+  and shows a **Device password** step when it does.
+- When a device that is already set up starts to ask (the password was switched
+  on or changed, or Home Assistant's key was revoked on the device), the
+  integration asks to re-authenticate under *Settings > Devices & services*.
+  Open that prompt and enter the password.
+
+The password is sent to the device once, in exchange for an **app token**: a
+key the device makes for this Home Assistant (named `Home Assistant` plus the
+start of this installation's id). Home Assistant keeps the token and sends it
+with every request to the device, and to the device only. A token can be
+revoked on the device, and changing the admin password revokes all tokens:
+Home Assistant then asks for the password again. Removing the device
+from Home Assistant gives the token back when the device can be reached.
+
+This needs firmware **6.0.0-beta.16** or later. An older V6 firmware has the
+password but no app tokens: update it from its web interface, or switch the
+password off. The link between Home Assistant and the device is plain http on
+the local network, as the device's own web interface is.
 
 ## Store and forward (history catch-up for offline drives)
 
@@ -422,6 +457,101 @@ device as a GPX 1.1 track (`GET /api/logger/gpx`) and saves it under
 the service response carries the path, the URL and the point count. The
 device's Logger page offers the same download.
 
+## Sleep: keep the device awake, put it to sleep
+
+A WiCAN goes to sleep by itself a few minutes after the engine stops (the
+battery voltage drops under its sleep voltage) and wakes when the engine
+starts. With firmware **6.0.0-beta.17** or later Home Assistant can take
+part in that. The entities below appear by themselves on such a device and
+not on older firmware.
+
+**Sleep state** (sensor): `Awake`, `Going to sleep` or `Asleep`. The device
+says in every push what it is about to do, and sends one last push at the
+moment it goes to sleep, so `Asleep` and the Connected sensor turning off
+come at once instead of after minutes of silence. Attributes: `cause` (the
+battery under the sleep voltage, the battery critically low, asked for),
+`sleeps_at`, `wakes_at` (for a sleep with a wake time) and
+`kept_awake_until`. A device that goes quiet without saying so (out of
+Wi-Fi range, a power cut) shows as unknown, not as asleep.
+
+**Keep awake** (switch): while it is on, the device's sleep delay does not
+put it to sleep. A critically low battery still does (under 11.9 V for 5
+minutes): the switch cannot flatten the car's battery. Home Assistant asks
+the device for 15 minutes at a time and renews that every 5 minutes, so a
+Home Assistant that is shut down or loses the device lets it sleep again
+within 15 minutes. The switch says what you want, not what the device does
+at this moment: it stays on while the device is asleep or out of reach, and
+the device is kept awake from its next push on. It does not wake a
+sleeping device.
+
+The car stays polled while the device is kept awake. Left to itself the
+device stops asking the car for values while the battery is under its sleep
+voltage (the AutoPID setting "Pause at the sleep voltage"), so that a parked
+car's control units are not kept awake. A keep-awake lifts that for as long
+as it runs: a device that is kept awake for its values, while the car
+charges, would otherwise stay awake and bring none. A fixed "Pause below"
+voltage typed into the device's settings still applies. To keep the device
+awake without polling the car (for a download, a look at its page) use the
+action below with `poll: false`. The switch's `polling` attribute says which
+it is.
+
+**Sleep now** (button): the device goes to sleep a few seconds later,
+whatever its own sleep setting says, and wakes when the battery voltage
+rises above its wake-up voltage (the engine starts). While the engine runs
+or a charger is connected that voltage is there already and nothing would
+wake the device, so it refuses and the message says to use the action with
+a wake time.
+
+Two actions do the same with a time:
+
+| Action | Fields | What it does |
+|---|---|---|
+| `wican.sleep` | `device_id`, `wake_after` (optional, 10 seconds to 7 days) | Puts the device to sleep. With `wake_after` it wakes by itself after that time, or earlier when the battery voltage rises above the wake-up voltage. A sleep asked for while that voltage is already there wakes on the voltage only after the battery has dropped and risen again. A keep-awake ends with it. |
+| `wican.keep_awake` | `device_id`, `duration` (up to 7 days), `poll` (optional, on by default) | Keeps the device awake for that time: the Keep awake switch is on until then. Switch it off to end it early. With `poll: false` the car is not polled under the sleep voltage meanwhile. |
+
+The device refuses a sleep without a wake time while its battery is not
+under the wake-up voltage, and any sleep while firmware is being written;
+the error names the reason.
+
+```yaml
+automation:
+  - alias: "Keep the WiCAN awake while the car charges"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.charger_connected
+        to: "on"
+    actions:
+      - action: switch.turn_on
+        target:
+          entity_id: switch.wican_keep_awake
+
+  - alias: "Let the WiCAN sleep again when charging ends"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.charger_connected
+        to: "off"
+    actions:
+      - action: switch.turn_off
+        target:
+          entity_id: switch.wican_keep_awake
+
+  - alias: "Let it sleep for half an hour between two looks at the battery"
+    triggers:
+      - trigger: state
+        entity_id: sensor.wican_sleep_state
+        to: "countdown"
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.charger_connected
+        state: "on"
+    actions:
+      - action: wican.sleep
+        data:
+          device_id: <the WiCAN device>
+          wake_after:
+            minutes: 30
+```
+
 ## Use cases
 
 - **Battery health monitoring** — track resting battery voltage and get alerted
@@ -522,6 +652,8 @@ is a name the certificate does not carry; the device log then shows
 1. Confirm Home Assistant can reach the device on the local network.
 2. Ensure the device is awake and not mid-update.
 3. Retry from the Firmware update entity; check the logs for the specific error.
+4. "The device asks for its admin password": see
+   [A device with an admin password](#a-device-with-an-admin-password).
 
 ### Entities are not updated after changing the car configuration on the device
 The integration creates entities from the device's PID configuration. After

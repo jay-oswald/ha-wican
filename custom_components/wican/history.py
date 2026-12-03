@@ -103,7 +103,8 @@ from .const import (
     MAX_PID_KEY_LENGTH,
     PID_VALUE_DECIMALS,
 )
-from .exceptions import MeatPiApiError
+from .exceptions import MeatPiApiAuthError, MeatPiApiError
+from .helpers import note_device_auth_required
 from .history_states import StateSeries, async_fill_states
 from .history_units import unit_converter
 
@@ -1390,6 +1391,11 @@ class HistorySync:
                 result.source = "export"
         except MeatPiApiError as err:
             result.errors.append(f"fetch failed: {err}")
+            if isinstance(err, MeatPiApiAuthError):
+                # the device asks for its admin password, or its app token
+                # is no longer valid: the user is asked, the rows wait on
+                # the card
+                note_device_auth_required(self._hass, self._entry)
             return None
 
         result.ran = True

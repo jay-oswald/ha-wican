@@ -10,6 +10,7 @@ MANUFACTURER = "MeatPi"
 
 # Configuration
 CONF_DEVICE_TYPE = "device_type"
+CONF_HAS_REPORTED_GPS = "has_reported_gps"
 CONF_POST_INTERVAL = "post_interval"
 DEFAULT_POST_INTERVAL = 15  # seconds
 MIN_POST_INTERVAL = 1
@@ -77,10 +78,23 @@ API_RTC_SYNC_PATH = "/api/rtc/sync"
 API_PROBE_TIMEOUT = 10  # seconds per probe request
 API_REQUEST_TIMEOUT = 35  # seconds; /api/rtc/sync may block up to ~32 s
 
+# The device's admin password (firmware 6.0.0-beta.16, GitHub issue #1106).
+# With it on, every request to the device needs the password or an app
+# token. Home Assistant never keeps the password: it exchanges it once for
+# an app token the device hands out (POST /api/auth/token), keeps that in
+# the config entry (CONF_TOKEN) and sends it with every request.
+API_AUTH_TOKEN_PATH = "/api/auth/token"  # noqa: S105  (a route, not a secret)
+AUTH_TOKEN_NAME_PREFIX = "Home Assistant"  # noqa: S105  (a label, not a secret)
+AUTH_TOKEN_MAX_LENGTH = 128  # the longest app token taken from a device
+AUTH_FIRMWARE_MIN = "6.0.0-beta.16"  # the first firmware with app tokens
+# One request while a device is added: does it ask for a password?
+AUTH_PREFLIGHT_TIMEOUT = 5  # seconds
+
 # Bounds on device API responses. A healthy device is far below these; a
 # glitching or hostile one must not be able to balloon memory or the
 # capability set.
 MAX_API_RESPONSE_BYTES = 262144  # 256 KiB
+MAX_API_ERROR_BODY_CHARS = 200  # of a refusal's answer, kept on the error
 MAX_API_COMPONENTS = 128
 MAX_API_COMPONENT_NAME_LENGTH = 64
 
@@ -207,6 +221,60 @@ SERVICE_SAVE_GPX = "save_gpx"
 ATTR_HOURS = "hours"
 DEFAULT_GPX_HOURS = 24
 MAX_GPX_HOURS = 24 * 30
+
+# Sleep requests (firmware 6.0.0-beta.17). Home Assistant keeps a device
+# awake, puts it to sleep, puts it to sleep with a wake time, and the device
+# says in its pushes what it is about to do (the status keys below) and
+# sends one last push when it goes to sleep.
+COMPONENT_SLEEP_MANAGER = "sleep_manager"
+API_SLEEP_PATH = "/api/sleep"
+API_SLEEP_KEEP_AWAKE_PATH = "/api/sleep/keep_awake"
+API_SLEEP_NOW_PATH = "/api/sleep/now"
+# GET /api/sleep carries this key on a firmware that takes the requests.
+SLEEP_REQUESTS_PROBE_KEY = "keep_awake_s"
+SLEEP_FIRMWARE_MIN = "6.0.0-beta.17"  # the first firmware with them
+# Who asks, as the device logs it and shows it on its own page.
+SLEEP_REQUEST_BY = "Home Assistant"
+# Keep awake is a lease on the device that ends by itself. Home Assistant
+# asks for a short one and renews it while the switch is on, so a Home
+# Assistant that goes away cannot keep a car awake for long.
+KEEP_AWAKE_LEASE_SECONDS = 900
+KEEP_AWAKE_RENEW_SECONDS = 300
+# A push shows that the device is reachable: a lease that could not be set
+# is tried again then, at most this often.
+KEEP_AWAKE_RETRY_SECONDS = 30
+KEEP_AWAKE_MAX_HOURS = 24 * 7  # the longest "keep awake for" of the action
+# The wake time of a sleep that is asked for, as the device takes it.
+WAKE_AFTER_MIN_SECONDS = 10
+WAKE_AFTER_MAX_SECONDS = 7 * 24 * 3600
+SERVICE_SLEEP = "sleep"
+SERVICE_KEEP_AWAKE = "keep_awake"
+ATTR_WAKE_AFTER = "wake_after"
+ATTR_DURATION = "duration"
+ATTR_POLL = "poll"  # keep_awake: the car stays polled meanwhile (on unless said)
+# The push's status keys about sleep.
+STATUS_SLEEP_STATE = "sleep_state"
+STATUS_SLEEP_CAUSE = "sleep_cause"
+STATUS_SLEEP_IN_S = "sleep_in_s"
+STATUS_KEEP_AWAKE_S = "keep_awake_s"
+STATUS_WAKE_AFTER_S = "wake_after_s"
+DEVICE_SLEEP_STATE_SLEEPING = "sleeping"
+DEVICE_SLEEP_CAUSE_NONE = "none"
+# The Sleep state sensor's values.
+SLEEP_STATE_KEY = "sleep_state"
+SLEEP_STATE_AWAKE = "awake"
+SLEEP_STATE_COUNTDOWN = "countdown"
+SLEEP_STATE_ASLEEP = "asleep"
+SLEEP_STATES = (SLEEP_STATE_AWAKE, SLEEP_STATE_COUNTDOWN, SLEEP_STATE_ASLEEP)
+SLEEP_CAUSES = ("none", "delay", "critical", "request", "guard", "test")
+# Two estimates of the same moment taken from two pushes differ by the
+# pushes' own jitter: within this many seconds the first one is kept.
+SLEEP_TIME_JITTER_SECONDS = 5
+# Bounds on what a device may claim (a glitching one must not push a
+# timestamp years away into a sensor's attributes).
+SLEEP_MAX_SECONDS = 8 * 24 * 3600
+KEEP_AWAKE_KEY = "keep_awake"
+SLEEP_NOW_KEY = "sleep_now"
 # Seconds between two catch-up runs of one entry that pushes trigger. It
 # was 300 until 2.0.0-beta2: a car home again within five minutes of the
 # last run (Home Assistant's start, a short trip, WiFi at the edge of its

@@ -91,6 +91,29 @@ def mock_webhook_registration(
 
 
 @pytest.fixture(autouse=True)
+def mock_auth_preflight(
+    request: pytest.FixtureRequest,
+) -> Generator[AsyncMock | None]:
+    """Keep the "does the device ask for a password" question off the network.
+
+    While a device is added the config flow asks it once whether it wants
+    its admin password (GitHub issue #1106). Unmocked, every flow test
+    would look up its test address. The answer here is "no", which is an
+    open device and what every flow was before. Tests of the question
+    itself opt out with ``@pytest.mark.real_auth_preflight`` and answer it
+    from the device simulator.
+    """
+    if request.node.get_closest_marker("real_auth_preflight"):
+        yield None
+        return
+    with patch(
+        "custom_components.wican.config_flow._async_device_wants_password",
+        return_value=False,
+    ) as preflight:
+        yield preflight
+
+
+@pytest.fixture(autouse=True)
 def no_firmware_reboot_delay() -> Generator[None]:
     """Skip the wait for the device to reboot after a firmware update."""
     with patch("custom_components.wican.update.FIRMWARE_UPDATE_REBOOT_DELAY", 0):

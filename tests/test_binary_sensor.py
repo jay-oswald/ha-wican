@@ -6,13 +6,22 @@ from unittest.mock import patch
 
 import pytest
 
-from homeassistant.const import CONF_WEBHOOK_ID, STATE_ON, STATE_OFF
-from homeassistant.core import HomeAssistant
+from homeassistant.const import (
+    CONF_WEBHOOK_ID,
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.wican.const import DOMAIN
 
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    mock_restore_cache,
+)
 
 
 async def test_binary_sensor_entities_created(
@@ -249,3 +258,40 @@ async def test_binary_sensor_none_checks(hass: HomeAssistant, hass_client) -> No
     # Verify entities exist and didn't crash
     state = hass.states.get("binary_sensor.wican_test_bluetooth_enabled")
     assert state is not None
+
+
+@pytest.mark.parametrize(
+    ("restored_state", "expected_state"),
+    [
+        (STATE_ON, STATE_ON),
+        (STATE_OFF, STATE_OFF),
+        (STATE_UNAVAILABLE, STATE_UNKNOWN),
+        (STATE_UNKNOWN, STATE_UNKNOWN),
+    ],
+)
+async def test_binary_sensor_restore_ignores_non_boolean_states(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    restored_state: str,
+    expected_state: str,
+) -> None:
+    """Only on/off are restored; unavailable/unknown must not become off."""
+    mock_restore_cache(
+        hass,
+        [
+            State("binary_sensor.wican_device_bluetooth_enabled", restored_state),
+            State("binary_sensor.wican_device_ecu_online", restored_state),
+        ],
+    )
+    mock_config_entry.add_to_hass(hass)
+
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    ble_state = hass.states.get("binary_sensor.wican_device_bluetooth_enabled")
+    assert ble_state is not None
+    assert ble_state.state == expected_state
+
+    ecu_state = hass.states.get("binary_sensor.wican_device_ecu_online")
+    assert ecu_state is not None
+    assert ecu_state.state == expected_state
