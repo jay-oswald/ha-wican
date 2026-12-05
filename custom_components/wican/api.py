@@ -21,7 +21,7 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any
 
-from aiohttp import ClientError
+from aiohttp import ClientError, Fingerprint, ServerFingerprintMismatch
 from yarl import URL
 
 from .const import (
@@ -56,15 +56,33 @@ from .const import (
     SLEEP_REQUEST_BY,
     SLEEP_REQUESTS_PROBE_KEY,
 )
-from .exceptions import MeatPiApiAuthError, MeatPiApiConnectionError, MeatPiApiError
+from .device_tls import secure_url
+from .exceptions import (
+    MeatPiApiAuthError,
+    MeatPiApiCertificateError,
+    MeatPiApiConnectionError,
+    MeatPiApiError,
+    MeatPiApiHttpsRequiredError,
+)
 from .helpers import async_read_capped
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-    from aiohttp import ClientSession
+    from aiohttp import ClientResponse, ClientSession
 
 _LOGGER = logging.getLogger(__name__)
+
+# The answers that send a request on to another address.
+_REDIRECTS = frozenset(
+    {
+        HTTPStatus.MOVED_PERMANENTLY,
+        HTTPStatus.FOUND,
+        HTTPStatus.SEE_OTHER,
+        HTTPStatus.TEMPORARY_REDIRECT,
+        HTTPStatus.PERMANENT_REDIRECT,
+    },
+)
 
 
 @dataclass
@@ -138,16 +156,24 @@ class MeatPiApiClient:
         base_url: str,
         *,
         token: str | None = None,
+        fingerprint: bytes | None = None,
     ) -> None:
         """Initialize the client against a device base URL (http://host[:port]).
 
         ``token`` is the app token of a device with an admin password: it
         goes with every request of this client, to this device only (the
         session is Home Assistant's shared one and stays without it).
+
+        ``fingerprint`` is the SHA-256 of the certificate kept for the
+        device (device_tls.py). With it the client speaks https to the
+        device's port 443, and a request is made only when the certificate
+        of the connection has that fingerprint. Without it the client
+        speaks plain http, as it always did.
         """
         self._session = session
-        self._base = URL(base_url)
+        self._base = secure_url(base_url) if fingerprint else URL(base_url)
         self._token = token
+        self._ssl = Fingerprint(fingerprint) if fingerprint else None
 
     @property
     def base_url(self) -> str:
@@ -172,19 +198,26 @@ class MeatPiApiClient:
 
         Raises MeatPiApiConnectionError on transport failures/timeouts,
         MeatPiApiAuthError on a 401 (the device asks for its password or
-        refused the token) and MeatPiApiError (with ``status``) on every
+        refused the token), MeatPiApiCertificateError when the device
+        shows another certificate than the kept one (the request is not
+        sent), MeatPiApiHttpsRequiredError when the device sends plain
+        http on to https, and MeatPiApiError (with ``status``) on every
         other HTTP-level error.
         """
         url = self._base.with_path(path)
         if params:
             url = url.with_query(params)
-        # Only what this request needs: an open device is asked exactly as
-        # it always was.
-        extra: dict[str, Any] = {}
+        # A redirect is never followed: a device that sends plain http on
+        # to https wants its certificate learned first, and a request that
+        # carries the app token does not travel to an address the answer
+        # names.
+        extra: dict[str, Any] = {"allow_redirects": False}
         if headers := bearer_headers(secret or self._token):
             extra["headers"] = headers
         if json_body is not None:
             extra["json"] = dict(json_body)
+        if self._ssl is not None:
+            extra["ssl"] = self._ssl
         try:
             async with asyncio.timeout(request_timeout):
                 response = await self._session.request(method, url, **extra)
@@ -199,28 +232,61 @@ class MeatPiApiClient:
                         f"(> {max_bytes} bytes)",
                     )
                 text = raw.decode("utf-8", errors="replace")
-                if response.status == HTTPStatus.UNAUTHORIZED:
-                    raise MeatPiApiAuthError(
-                        f"Device API {method} {path}: the device asks for its "
-                        "admin password (HTTP 401)",
-                        status=response.status,
-                    )
-                if response.status >= 400:
-                    raise MeatPiApiError(
-                        f"Device API {method} {path} failed with "
-                        f"HTTP {response.status}: {text[:200]}",
-                        status=response.status,
-                        body=text[:MAX_API_ERROR_BODY_CHARS],
-                    )
+                self._raise_for_answer(
+                    f"Device API {method} {path}", response, text,
+                )
                 return text, response.headers
         except TimeoutError as err:
             raise MeatPiApiConnectionError(
                 f"Device API {method} {path} timed out after {request_timeout}s",
             ) from err
+        except ServerFingerprintMismatch as err:
+            # Not "the device is away": something answered, with another
+            # certificate. The request was not sent.
+            raise MeatPiApiCertificateError(
+                f"Device API {method} {path}: the device shows another "
+                "certificate than the one kept for it",
+                got=err.got.hex(),
+            ) from err
         except (ClientError, ValueError, UnicodeDecodeError) as err:
             raise MeatPiApiConnectionError(
                 f"Device API {method} {path} failed: {err}",
             ) from err
+
+    def _raise_for_answer(
+        self, what: str, response: ClientResponse, text: str,
+    ) -> None:
+        """Raise for an answer that is not the answer to the request.
+
+        A 401 (MeatPiApiAuthError), a redirect (MeatPiApiHttpsRequiredError
+        when the device sends plain http on to https, MeatPiApiError for
+        any other) and every status from 400 up (MeatPiApiError with the
+        status and the start of the body).
+        """
+        status = response.status
+        if status == HTTPStatus.UNAUTHORIZED:
+            raise MeatPiApiAuthError(
+                f"{what}: the device asks for its admin password (HTTP 401)",
+                status=status,
+            )
+        if status in _REDIRECTS:
+            target = response.headers.get("Location", "")
+            if target.startswith("https://") and self._ssl is None:
+                raise MeatPiApiHttpsRequiredError(
+                    f"{what}: the device sends plain http on to https "
+                    f"(HTTP {status})",
+                    status=status,
+                )
+            raise MeatPiApiError(
+                f"{what}: the device sent the request on (HTTP {status})",
+                status=status,
+            )
+        if status >= HTTPStatus.BAD_REQUEST:
+            raise MeatPiApiError(
+                f"{what} failed with HTTP {status}: {text[:200]}",
+                status=status,
+                body=text[:MAX_API_ERROR_BODY_CHARS],
+            )
 
     async def _request(
         self,
@@ -262,7 +328,13 @@ class MeatPiApiClient:
         (the caller keeps its last-known capabilities and asks the user).
         Until 2026-11-29 it was read as legacy firmware, which took the
         control entities and the history catch-up away without a word
-        (GitHub issue #1106). Nothing else is raised.
+        (GitHub issue #1106).
+
+        Two more answers are neither, since firmware 6.0.0-beta.18: a
+        device that sends plain http on to https (MeatPiApiHttpsRequiredError:
+        its certificate has to be learned) and one that shows another
+        certificate than the kept one (MeatPiApiCertificateError: the user
+        is asked). Nothing else is raised.
         """
         try:
             status = await self._request(
@@ -278,6 +350,9 @@ class MeatPiApiClient:
                 "Capability probe of %s: the device asks for its password",
                 self._base,
             )
+            raise
+        except (MeatPiApiHttpsRequiredError, MeatPiApiCertificateError) as err:
+            _LOGGER.debug("Capability probe of %s: %s", self._base, err)
             raise
         except MeatPiApiError as err:
             _LOGGER.debug("Capability probe of %s: no HTTP API (%s)", self._base, err)
@@ -304,8 +379,12 @@ class MeatPiApiClient:
                 err,
             )
             return None
-        except MeatPiApiAuthError:
-            raise  # the password was switched on between the two requests
+        except (
+            MeatPiApiAuthError,  # the password was switched on in between
+            MeatPiApiHttpsRequiredError,
+            MeatPiApiCertificateError,
+        ):
+            raise
         except MeatPiApiError as err:
             # Still a V6 device; component-gated entities just stay absent.
             _LOGGER.debug(

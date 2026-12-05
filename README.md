@@ -254,8 +254,54 @@ from Home Assistant gives the token back when the device can be reached.
 
 This needs firmware **6.0.0-beta.16** or later. An older V6 firmware has the
 password but no app tokens: update it from its web interface, or switch the
-password off. The link between Home Assistant and the device is plain http on
-the local network, as the device's own web interface is.
+password off. From firmware **6.0.0-beta.18** the password and the token
+travel encrypted, see
+[The encrypted connection to the device](#the-encrypted-connection-to-the-device).
+With an older firmware the link between Home Assistant and the device is plain
+http on the local network, as the device's own web interface is.
+
+### The encrypted connection to the device
+Firmware **6.0.0-beta.18** and later serves the device's web interface and its
+API over HTTPS as well (port 443), with a certificate the device makes itself.
+Home Assistant uses it without any setting:
+
+- At the first contact with such a device Home Assistant reads the fingerprint
+  (SHA-256) of the device's certificate and keeps it. From then on it speaks
+  HTTPS to the device and accepts that one certificate only. The admin
+  password of the password step, the app token, every command and a firmware
+  file then travel encrypted.
+- A device that is added from now on is asked for its certificate before it is
+  asked for its password. A device that is already set up gets its certificate
+  kept at the next contact after its firmware update: nothing has to be done.
+- A device set to send plain http on to HTTPS (*All Settings > Web server >
+  Plain http from the home network: Redirected*) keeps working. Set it only
+  after this version of the integration is installed: an older one speaks
+  plain http only.
+
+This is the link from Home Assistant to the device. The data the device sends
+goes to Home Assistant's own address, see
+[Webhook URL behavior](#webhook-url-behavior).
+
+**When the device shows another certificate.** A factory reset of the device
+makes a new certificate. So does somebody who sits between Home Assistant and
+the device. Home Assistant cannot tell the two apart, so it stops using the
+device's API (the data the device sends still arrives) and asks under
+*Settings > Devices & services*. The prompt shows the fingerprint Home
+Assistant kept and the one the device shows now. Compare the new one with the
+device's own page (*All Settings > Web server > Certificate fingerprint*),
+opened from a network you trust, and submit only when the two are the same.
+
+**When HTTPS is switched off on the device.** Home Assistant never goes back
+to plain http by itself. It asks, and on your confirmation it speaks to the
+device in clear again (the app token then travels unencrypted). Switching
+HTTPS back on closes the prompt by itself.
+
+What this does not protect against: the very first contact trusts whoever
+answers at the device's address. The fingerprint Home Assistant kept is in the
+device's diagnostics (`tls`), to compare with the device's page at any time.
+
+A device taken back to a firmware before 6.0.0-beta.18 has no HTTPS and no way
+to say so: remove it from Home Assistant and add it again.
 
 ## Store and forward (history catch-up for offline drives)
 
@@ -654,6 +700,8 @@ is a name the certificate does not carry; the device log then shows
 3. Retry from the Firmware update entity; check the logs for the specific error.
 4. "The device asks for its admin password": see
    [A device with an admin password](#a-device-with-an-admin-password).
+5. "The device does not show the certificate Home Assistant kept for it": see
+   [The encrypted connection to the device](#the-encrypted-connection-to-the-device).
 
 ### Entities are not updated after changing the car configuration on the device
 The integration creates entities from the device's PID configuration. After

@@ -15,7 +15,7 @@ import time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from aiohttp import ClientError
+from aiohttp import ClientError, ServerFingerprintMismatch
 from aiohttp.web import Request, Response
 from homeassistant.components import webhook
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry
@@ -71,6 +71,7 @@ from .const import (
     CONF_HISTORY_SYNC,
     CONF_POST_INTERVAL,
     CONF_READS_PUSH_REPLY,
+    CONF_TLS_FINGERPRINT,
     DEFAULT_HISTORY_SYNC,
     DEFAULT_POST_INTERVAL,
     DOMAIN,
@@ -101,10 +102,19 @@ from .devices import (
     get_profile,
     infer_device_type,
 )
+from .device_tls import (
+    async_read_certificate,
+    async_says_https_off,
+    device_request,
+    entry_fingerprint,
+    format_fingerprint,
+)
 from .exceptions import (
     MeatPiApiAuthError,
+    MeatPiApiCertificateError,
     MeatPiApiConnectionError,
     MeatPiApiError,
+    MeatPiApiHttpsRequiredError,
     MeatPiWebhookError,
 )
 from .github_releases import GitHubReleasesCoordinator, hardware_stream
@@ -114,6 +124,7 @@ from .helpers import (
     async_device_token_name,
     device_auth_headers,
     note_device_auth_required,
+    note_device_certificate_changed,
     resolve_device_webhook_urls,
 )
 from .history import (
@@ -129,6 +140,7 @@ from .sleep import KeepAwake, async_request_sleep
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from aiohttp import ClientResponse, ClientSession
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers.typing import ConfigType
 
@@ -1465,7 +1477,10 @@ async def _async_revoke_device_token(
             for base in _stored_device_base_urls(entry):
                 try:
                     await MeatPiApiClient(
-                        session, base, token=token,
+                        session,
+                        base,
+                        token=token,
+                        fingerprint=entry_fingerprint(entry),
                     ).async_revoke_token(name)
                 except MeatPiApiConnectionError as err:
                     _LOGGER.debug("No answer about the app token at %s: %s", base, err)
@@ -1530,12 +1545,15 @@ async def _async_release_device_webhook(
                 endpoint = _build_webhook_endpoint(base)
                 if endpoint is None:
                     continue
+                # Over https to the kept certificate, when the entry has one.
+                address, tls = device_request(entry, endpoint)
                 try:
                     released = await async_release_webhook_at(
                         session,
-                        endpoint,
+                        URL(address),
                         (webhook_id,),
                         headers=device_auth_headers(entry),
+                        tls=tls,
                     )
                 except (ClientError, TimeoutError, ValueError) as err:
                     _LOGGER.debug("No answer about the webhook at %s: %r", endpoint, err)
@@ -1680,6 +1698,105 @@ async def _async_request_capability_probe(
         runtime.probe_running = False
 
 
+async def _async_learn_certificate(
+    hass: HomeAssistant, entry: MeatPiConfigEntry, base_url: str,
+) -> None:
+    """Keep the certificate of a device that offers https and has none kept.
+
+    The first contact with a device on firmware 6.0.0-beta.18 or later:
+    its certificate is read (device_tls.async_read_certificate) and its
+    SHA-256 goes into the entry. Every request after this one speaks https
+    to that certificate only. Nothing is kept when the device has no
+    https, did not answer, or the entry holds a certificate already (a
+    kept one is never replaced here: that is the user's decision). The
+    registration and the probe of an entry run side by side and both ask:
+    the caller reads the entry afterwards (entry_fingerprint), which holds
+    the one certificate that counts. Never raises.
+    """
+    try:
+        digest = await async_read_certificate(
+            async_get_clientsession(hass), base_url,
+        )
+    except Exception:  # Defensive: this question never breaks what asked it.
+        _LOGGER.debug(
+            "No certificate learned from %s", base_url, exc_info=True,
+        )
+        return
+    if digest is None or entry_fingerprint(entry) is not None:
+        # No https, or another request of this entry kept a certificate
+        # while this one asked: that one stays.
+        return
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, CONF_TLS_FINGERPRINT: digest.hex()},
+    )
+    _LOGGER.info(
+        "%s offers an encrypted connection: its certificate is kept "
+        "(SHA-256 %s) and Home Assistant speaks https to it from now on",
+        entry.title,
+        format_fingerprint(digest),
+    )
+
+
+async def _async_probe_one(
+    hass: HomeAssistant,
+    entry: MeatPiConfigEntry,
+    session: ClientSession,
+    base_url: str,
+) -> tuple[MeatPiApiClient, DeviceCapabilities | None]:
+    """Probe one address of the device; return (its client, capabilities).
+
+    An entry with a kept certificate is probed over https, under that
+    certificate. One without is probed in clear as before, and a device
+    that turns out to offer https gets its certificate kept on the spot:
+    one that sends plain http on to https, one that answers the probe as
+    firmware V6, and one that asks for its admin password (so that the
+    password the user then types travels encrypted). The probe is then
+    made again over https, and its answer is the one that counts.
+    """
+    token = _entry_token(entry)
+    api = MeatPiApiClient(
+        session, base_url, token=token, fingerprint=entry_fingerprint(entry),
+    )
+    if entry_fingerprint(entry) is not None:
+        return api, await api.async_probe()
+    result: DeviceCapabilities | None = None
+    try:
+        result = await api.async_probe()
+    except MeatPiApiHttpsRequiredError:
+        pass
+    except MeatPiApiAuthError:
+        await _async_learn_certificate(hass, entry, base_url)
+        raise
+    else:
+        if result is None or not result.has_http_api:
+            return api, result
+    await _async_learn_certificate(hass, entry, base_url)
+    kept = entry_fingerprint(entry)
+    if kept is None:
+        return api, result
+    api = MeatPiApiClient(session, base_url, token=token, fingerprint=kept)
+    return api, await api.async_probe()
+
+
+async def _async_https_switched_off(
+    hass: HomeAssistant, base_urls: list[str],
+) -> bool:
+    """Whether a device whose kept certificate no longer answers says why.
+
+    One question in clear, without any secret, at each address: True when
+    the device itself says that its encrypted connection is off. Never
+    raises.
+    """
+    session = async_get_clientsession(hass)
+    for base_url in base_urls:
+        try:
+            if await async_says_https_off(session, base_url):
+                return True
+        except Exception:  # Defensive: a probe must never break anything else.
+            _LOGGER.debug("No answer in clear from %s", base_url, exc_info=True)
+    return False
+
+
 async def _async_probe_candidates(
     hass: HomeAssistant,
     entry: MeatPiConfigEntry,
@@ -1692,18 +1809,21 @@ async def _async_probe_candidates(
     with a clear connection error.
 
     Raises MeatPiApiAuthError when a candidate answers 401: the device
-    asks for its admin password, or refused the entry's app token.
+    asks for its admin password, or refused the entry's app token. Raises
+    MeatPiApiCertificateError when a candidate shows another certificate
+    than the kept one, or when no candidate answers over https and the
+    device says in clear that its encrypted connection is off.
     """
     session = async_get_clientsession(hass)
-    token = _entry_token(entry)
-    api = MeatPiApiClient(session, base_urls[0], token=token)
     for base_url in base_urls:
-        candidate_api = MeatPiApiClient(session, base_url, token=token)
         try:
-            candidate_result = await candidate_api.async_probe()
-        except MeatPiApiAuthError:
-            # The device answered: it asks for its admin password. No
-            # other address of it will say anything else.
+            candidate_api, candidate_result = await _async_probe_one(
+                hass, entry, session, base_url,
+            )
+        except (MeatPiApiAuthError, MeatPiApiCertificateError):
+            # The device answered: it asks for its admin password, or it
+            # is not the device this entry knows. No other address of it
+            # will say anything else.
             raise
         except Exception as err:
             # One broken candidate (odd resolver/transport error) must
@@ -1720,7 +1840,44 @@ async def _async_probe_candidates(
                     base_url,
                 )
             return candidate_api, candidate_result
-    return api, None
+    if entry_fingerprint(entry) is not None and await _async_https_switched_off(
+        hass, base_urls,
+    ):
+        raise MeatPiApiCertificateError(
+            f"{entry.title} says its encrypted connection is off",
+        )
+    return (
+        MeatPiApiClient(
+            session,
+            base_urls[0],
+            token=_entry_token(entry),
+            fingerprint=entry_fingerprint(entry),
+        ),
+        None,
+    )
+
+
+async def _async_probe_or_ask(
+    hass: HomeAssistant,
+    entry: MeatPiConfigEntry,
+    base_urls: list[str],
+) -> tuple[MeatPiApiClient, DeviceCapabilities | None] | None:
+    """Probe the candidates; None when the user has to be asked first.
+
+    A device that asks for its admin password and one that does not show
+    the certificate kept for it are neither legacy firmware nor away: the
+    user is asked (the reauthentication flow) and nothing is published.
+    None as well for an unexpected error. Never raises.
+    """
+    try:
+        return await _async_probe_candidates(hass, entry, base_urls)
+    except MeatPiApiAuthError:
+        _probe_refused(hass, entry)
+    except MeatPiApiCertificateError as err:
+        _probe_met_another_certificate(hass, entry, err.got)
+    except Exception:  # Defensive: a probe must never break anything else.
+        _LOGGER.exception("Unexpected error probing device capabilities")
+    return None
 
 
 async def _async_probe_capabilities(
@@ -1746,14 +1903,10 @@ async def _async_probe_capabilities(
     # Try candidates most-local first; the VPN tunnel address is the backup
     # for cars on the road. The first reachable candidate wins and becomes
     # the bound control endpoint.
-    try:
-        api, capabilities = await _async_probe_candidates(hass, entry, base_urls)
-    except MeatPiApiAuthError:
-        _probe_refused(hass, entry)
+    answer = await _async_probe_or_ask(hass, entry, base_urls)
+    if answer is None:
         return
-    except Exception:  # Defensive: a probe must never break anything else.
-        _LOGGER.exception("Unexpected error probing device capabilities")
-        return
+    api, capabilities = answer
 
     # The entry may have been unloaded while the probe was in flight.
     runtime = getattr(entry, "runtime_data", None)
@@ -1808,20 +1961,46 @@ def _probe_refused(hass: HomeAssistant, entry: MeatPiConfigEntry) -> None:
     note_device_auth_required(hass, entry)
 
 
+def _probe_met_another_certificate(
+    hass: HomeAssistant, entry: MeatPiConfigEntry, got: str | None,
+) -> None:
+    """The probe did not meet the certificate kept for the device.
+
+    The device shows another one (``got``, its SHA-256 in hex), or says in
+    clear that its encrypted connection is off (None). Not legacy firmware
+    and not a device that is away: the last-known capabilities stay, and
+    the user is asked. Nothing was sent to whoever answered.
+    """
+    runtime = getattr(entry, "runtime_data", None)
+    if runtime is None:
+        return
+    runtime.probe_successful = False
+    note_device_certificate_changed(hass, entry, got)
+
+
 def _auth_no_longer_required(
     hass: HomeAssistant, entry: MeatPiConfigEntry, runtime: MeatPiRuntimeData,
 ) -> None:
-    """The device answers again after a 401: stop asking for its password.
+    """The device answers again: stop asking the user about it.
 
-    Its admin password was switched off, or the stored token works again.
-    The reauthentication flow that waits for the user is closed, and the
-    registration that was not tried meanwhile runs now. Nothing to do for
-    a device that never asked.
+    After a 401: its admin password was switched off, or the stored token
+    works again. After another certificate: the kept one answers again.
+    The flow that waits for the user is closed, and the registration that
+    was not tried meanwhile runs now. Nothing to do for a device that
+    never asked.
     """
-    if not runtime.auth_required:
+    if not runtime.auth_required and not runtime.certificate_changed:
         return
+    if runtime.auth_required:
+        _LOGGER.info(
+            "%s answers again without asking for its admin password", entry.title,
+        )
+    if runtime.certificate_changed:
+        _LOGGER.info(
+            "%s answers again with the certificate kept for it", entry.title,
+        )
     runtime.auth_required = False
-    _LOGGER.info("%s answers again without asking for its admin password", entry.title)
+    runtime.certificate_changed = False
     for flow in hass.config_entries.flow.async_progress_by_handler(
         DOMAIN,
         match_context={"source": SOURCE_REAUTH, "entry_id": entry.entry_id},
@@ -1859,8 +2038,8 @@ def _schedule_history_sync(hass: HomeAssistant, entry: MeatPiConfigEntry) -> Non
         return
     if not runtime.capabilities.has_component(COMPONENT_DATA_LOGGER):
         return
-    if runtime.auth_required:
-        return  # the device refuses until it is given its password
+    if runtime.auth_required or runtime.certificate_changed:
+        return  # the device refuses, or is not asked, until the user decided
     now = time.monotonic()
     if (
         runtime.last_history_sync
@@ -2032,6 +2211,46 @@ async def _async_request_webhook_registration(
         runtime.registration_running = False
 
 
+def _sent_on_to_https(response: ClientResponse) -> bool:
+    """Whether a device answered a request in clear with "use https"."""
+    return response.status in (
+        HTTPStatus.TEMPORARY_REDIRECT,
+        HTTPStatus.PERMANENT_REDIRECT,
+    ) and str(response.headers.get("Location", "")).startswith("https://")
+
+
+async def _async_post_webhook_settings(
+    hass: HomeAssistant,
+    entry: MeatPiConfigEntry,
+    session: ClientSession,
+    endpoint: URL,
+    payload: dict[str, Any],
+) -> ClientResponse:
+    """One registration request to one address of the device.
+
+    Over https, to the kept certificate only, when the entry has one. An
+    entry without one asks in clear as before; a device that answers that
+    with "use https" gets its certificate kept and the request made again,
+    over https. A redirect is never followed: the request carries the app
+    token.
+    """
+    headers = {"Content-Type": "application/json", **device_auth_headers(entry)}
+    address, tls = device_request(entry, endpoint)
+    response = await session.post(
+        address, json=payload, headers=headers, allow_redirects=False, **tls,
+    )
+    if tls or not _sent_on_to_https(response):
+        return response
+    await response.read()  # the connection goes back to the pool
+    await _async_learn_certificate(hass, entry, str(endpoint))
+    address, tls = device_request(entry, endpoint)
+    if not tls:
+        return response
+    return await session.post(
+        address, json=payload, headers=headers, allow_redirects=False, **tls,
+    )
+
+
 async def _async_register_webhook_on_device(  # noqa: C901, PLR0911, PLR0912, PLR0915
     hass: HomeAssistant,
     entry: MeatPiConfigEntry,
@@ -2058,6 +2277,15 @@ async def _async_register_webhook_on_device(  # noqa: C901, PLR0911, PLR0912, PL
         _LOGGER.debug(
             "Entry %s: no webhook registration while the device asks for "
             "its admin password",
+            entry.entry_id,
+        )
+        return False
+    if runtime.certificate_changed:
+        # The device does not show the certificate kept for it and the
+        # user has not decided yet: nothing is sent to it.
+        _LOGGER.debug(
+            "Entry %s: no webhook registration while the device's "
+            "certificate waits for the user",
             entry.entry_id,
         )
         return False
@@ -2173,6 +2401,8 @@ async def _async_register_webhook_on_device(  # noqa: C901, PLR0911, PLR0912, PL
     # Retry loop with exponential backoff
     refusal: tuple[int, str] | None = None
     for attempt in range(max_retries):
+        if runtime.certificate_changed:
+            break  # the probe found out meanwhile, see below
         try:
             # Give each endpoint candidate its own timeout budget so a
             # hanging LAN address cannot starve a reachable mDNS or VPN
@@ -2180,13 +2410,8 @@ async def _async_register_webhook_on_device(  # noqa: C901, PLR0911, PLR0912, PL
             for ep in endpoints:
                 try:
                     async with asyncio.timeout(WEBHOOK_REGISTRATION_TIMEOUT):
-                        resp = await session.post(
-                            str(ep),
-                            json=payload,
-                            headers={
-                                "Content-Type": "application/json",
-                                **device_auth_headers(entry),
-                            },
+                        resp = await _async_post_webhook_settings(
+                            hass, entry, session, ep, payload,
                         )
 
                         if resp.status < 300:
@@ -2255,6 +2480,16 @@ async def _async_register_webhook_on_device(  # noqa: C901, PLR0911, PLR0912, PL
                         attempt + 1,
                         max_retries,
                     )
+                except ServerFingerprintMismatch as err:
+                    # Something answered at the device's address with
+                    # another certificate than the kept one. The request
+                    # was not sent, no other address and no later attempt
+                    # is tried, and "the device cannot be reached" would
+                    # be wrong: the user is asked.
+                    runtime.registration_failed = True
+                    if getattr(entry, "runtime_data", None) is runtime:
+                        note_device_certificate_changed(hass, entry, err.got.hex())
+                    return False
                 except ClientError as err:
                     # Keep trying other endpoints if one fails to resolve/connect
                     _LOGGER.log(
@@ -2288,6 +2523,14 @@ async def _async_register_webhook_on_device(  # noqa: C901, PLR0911, PLR0912, PL
             backoff_seconds = WEBHOOK_RETRY_DELAY_BASE ** attempt  # 1s, 2s, 4s
             _LOGGER.debug("Retrying in %ds...", backoff_seconds)
             await asyncio.sleep(backoff_seconds)
+
+    if runtime.certificate_changed:
+        # The probe, which runs beside this, found out why nothing answers
+        # under the kept certificate: the device says its https is off, or
+        # shows another certificate. The user is asked about that, and
+        # "the device cannot be reached" would be the wrong thing to say.
+        runtime.registration_failed = True
+        return False
 
     # All retries failed
     _note_registration_unreachable(

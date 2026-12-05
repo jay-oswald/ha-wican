@@ -103,8 +103,12 @@ from .const import (
     MAX_PID_KEY_LENGTH,
     PID_VALUE_DECIMALS,
 )
-from .exceptions import MeatPiApiAuthError, MeatPiApiError
-from .helpers import note_device_auth_required
+from .exceptions import (
+    MeatPiApiAuthError,
+    MeatPiApiCertificateError,
+    MeatPiApiError,
+)
+from .helpers import note_device_auth_required, note_device_certificate_changed
 from .history_states import StateSeries, async_fill_states
 from .history_units import unit_converter
 
@@ -1396,6 +1400,10 @@ class HistorySync:
                 # is no longer valid: the user is asked, the rows wait on
                 # the card
                 note_device_auth_required(self._hass, self._entry)
+            elif isinstance(err, MeatPiApiCertificateError):
+                # the device does not show the certificate kept for it:
+                # the user is asked, the rows wait on the card
+                note_device_certificate_changed(self._hass, self._entry, err.got)
             return None
 
         result.ran = True

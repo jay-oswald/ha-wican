@@ -66,6 +66,33 @@ class MeatPiApiAuthError(MeatPiApiError):
     """
 
 
+class MeatPiApiHttpsRequiredError(MeatPiApiError):
+    """The device sends plain http on to its https address (a redirect).
+
+    Firmware 6.0.0-beta.18 with "Plain http from the home network" on
+    "Redirected". The device is reachable and it is firmware V6: not a
+    legacy device, and not one that is away. Home Assistant has to learn
+    its certificate and speak https to it.
+    """
+
+
+class MeatPiApiCertificateError(MeatPiApiError):
+    """The device does not show the certificate this entry holds.
+
+    ``got`` is the SHA-256 of the certificate it shows instead (hex), None
+    when the device says that its encrypted connection is off. The request
+    that met another certificate was not sent: nothing falls back to plain
+    http, and the device is not called unreachable. The user is asked,
+    because a factory reset makes a new certificate and so does somebody
+    between Home Assistant and the device.
+    """
+
+    def __init__(self, *args: object, got: str | None = None) -> None:
+        """Initialize the error with the fingerprint the device showed."""
+        super().__init__(*args)
+        self.got = got
+
+
 class MeatPiFirmwareError(MeatPiError):
     """Base exception for firmware update errors."""
 

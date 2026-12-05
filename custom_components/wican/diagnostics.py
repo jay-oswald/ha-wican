@@ -9,6 +9,7 @@ from homeassistant.const import CONF_TOKEN, CONF_WEBHOOK_ID
 from homeassistant.helpers import entity_registry as er
 
 from .const import CONF_READS_PUSH_REPLY
+from .device_tls import entry_fingerprint, format_fingerprint
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -82,6 +83,7 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry."""
     coordinator = config_entry.runtime_data.coordinator
+    fingerprint = entry_fingerprint(config_entry)
 
     # Redact sensitive data
     entry_data = async_redact_data(dict(config_entry.data), TO_REDACT)
@@ -132,6 +134,15 @@ async def async_get_config_entry_diagnostics(
         "auth": {
             "token_stored": bool(config_entry.data.get(CONF_TOKEN)),
             "auth_required": config_entry.runtime_data.auth_required,
+        },
+        # The device's encrypted connection: whether Home Assistant keeps
+        # the device's certificate (it then speaks https to that one only),
+        # its SHA-256 to compare with the device's own page (no secret),
+        # and whether the device last showed another one.
+        "tls": {
+            "certificate_kept": fingerprint is not None,
+            "fingerprint": format_fingerprint(fingerprint) if fingerprint else None,
+            "certificate_changed": config_entry.runtime_data.certificate_changed,
         },
         "history_sync": _history_sync_diagnostics(config_entry),
         "push_reply": _push_reply_diagnostics(config_entry),

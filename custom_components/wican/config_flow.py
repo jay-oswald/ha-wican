@@ -26,6 +26,7 @@ from .const import (
     CONF_HISTORY_SYNC,
     CONF_KEEP_LAST_VALUES,
     CONF_POST_INTERVAL,
+    CONF_TLS_FINGERPRINT,
     DEFAULT_HISTORY_PREFER_LIVE,
     DEFAULT_HISTORY_STATES,
     DEFAULT_HISTORY_STATES_STEP,
@@ -37,9 +38,21 @@ from .const import (
     MAX_POST_INTERVAL,
     MIN_HISTORY_STATES_STEP,
     MIN_POST_INTERVAL,
+    REAUTH_CERTIFICATE,
+)
+from .device_tls import (
+    async_read_certificate,
+    async_says_https_off,
+    format_fingerprint,
+    parse_fingerprint,
 )
 from .devices import DEVICE_TYPE_GENERIC, is_known_device_type
-from .exceptions import MeatPiApiAuthError, MeatPiApiConnectionError, MeatPiApiError
+from .exceptions import (
+    MeatPiApiAuthError,
+    MeatPiApiCertificateError,
+    MeatPiApiConnectionError,
+    MeatPiApiError,
+)
 from .helpers import async_device_token_name, resolve_webhook_url
 from .removed_webhooks import async_get_removed_webhooks
 
@@ -115,19 +128,70 @@ def _device_base_urls(data: Mapping[str, Any]) -> list[str]:
     return urls
 
 
-async def _async_device_wants_password(
+async def _async_learn_certificate(
     hass: HomeAssistant, base_urls: Iterable[str],
+) -> bytes | None:
+    """The certificate a device shows on its https port (its SHA-256).
+
+    Asked before anything else of a device that is being added, and before
+    a password is typed: what follows then travels encrypted, to that
+    certificate only (device_tls.py). None for a device without https
+    (older firmware, the setting off), for one that does not answer and on
+    anything unexpected: the device is then spoken to in clear, as before.
+    """
+    session = async_get_clientsession(hass)
+    for base in base_urls:
+        try:
+            digest = await async_read_certificate(session, base)
+        except Exception:  # this question never fails a flow
+            _LOGGER.debug("No certificate learned from %s", base, exc_info=True)
+            continue
+        if digest is not None:
+            return digest
+    return None
+
+
+async def _async_shown_certificate(
+    hass: HomeAssistant, base_urls: list[str],
+) -> tuple[bytes | None, bool]:
+    """What a device whose kept certificate no longer answers shows now.
+
+    ``(its SHA-256, True)`` when it shows a certificate, ``(None, True)``
+    when it says in clear that its encrypted connection is off, and
+    ``(None, False)`` when it does not answer at all.
+    """
+    digest = await _async_learn_certificate(hass, base_urls)
+    if digest is not None:
+        return digest, True
+    session = async_get_clientsession(hass)
+    for base in base_urls:
+        try:
+            if await async_says_https_off(session, base):
+                return None, True
+        except Exception:  # this question never fails a flow
+            _LOGGER.debug("No answer in clear from %s", base, exc_info=True)
+    return None, False
+
+
+async def _async_device_wants_password(
+    hass: HomeAssistant,
+    base_urls: Iterable[str],
+    fingerprint: bytes | None = None,
 ) -> bool:
     """One question while a device is added: does it ask for its admin password?
 
     False when it does not, when it does not answer (asleep, away) and on
     anything unexpected: the device is then added as it always was, and a
     password it wants after all is asked for by the reauthentication flow.
+    ``fingerprint`` is the certificate learned for the device: with it the
+    question goes over https.
     """
     session = async_get_clientsession(hass)
     for base in base_urls:
         try:
-            wanted = await MeatPiApiClient(session, base).async_auth_required()
+            wanted = await MeatPiApiClient(
+                session, base, fingerprint=fingerprint,
+            ).async_auth_required()
         except Exception:  # adding a device never fails on this question
             _LOGGER.debug("No answer about a password from %s", base, exc_info=True)
             continue
@@ -137,24 +201,32 @@ async def _async_device_wants_password(
 
 
 async def _async_exchange_password(
-    hass: HomeAssistant, base_urls: Iterable[str], password: str,
+    hass: HomeAssistant,
+    base_urls: Iterable[str],
+    password: str,
+    fingerprint: bytes | None = None,
 ) -> tuple[str | None, str | None]:
     """Exchange a device's admin password for an app token: (token, error).
 
     ``error`` is the key of the message for the form, None when the step is
     done. A token of None with no error: the device says its admin password
     is off, so it needs no token. The password goes to the device in this
-    one request and is neither stored nor logged.
+    one request and is neither stored nor logged. ``fingerprint`` is the
+    certificate kept or learned for the device: with it the password
+    travels over https, to that certificate only, and a device that shows
+    another one does not get it (the error ``certificate_changed``).
     """
     session = async_get_clientsession(hass)
     name = await async_device_token_name(hass)
     for base in base_urls:
         try:
-            token = await MeatPiApiClient(session, base).async_create_token(
-                password, name,
-            )
+            token = await MeatPiApiClient(
+                session, base, fingerprint=fingerprint,
+            ).async_create_token(password, name)
         except MeatPiApiConnectionError:
             continue  # another address of the device may answer
+        except MeatPiApiCertificateError:
+            return None, "certificate_changed"
         except MeatPiApiAuthError:
             return None, "invalid_auth"
         except MeatPiApiError as err:
@@ -182,6 +254,9 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         # An entry that waits for the device's admin password (step auth).
         self._pending_title = "MeatPi device"
         self._pending_data: dict[str, Any] = {}
+        # The certificate a device showed in the step that asks about it:
+        # the one that is kept when the user confirms.
+        self._shown_certificate: bytes | None = None
 
     def _entry_matching_address(
         self, tokens: set[str],
@@ -482,9 +557,17 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         Assistant makes (the webhook registration first of all), so the
         password is asked for before the entry exists. One request finds
         out; a device that does not answer is added as it always was.
+
+        Before that the device's certificate is learned, when it has one
+        (firmware 6.0.0-beta.18): its fingerprint goes into the entry, and
+        everything from the password question on travels over https.
         """
+        urls = _device_base_urls(data)
+        fingerprint = await _async_learn_certificate(self.hass, urls)
+        if fingerprint is not None:
+            data = {**data, CONF_TLS_FINGERPRINT: fingerprint.hex()}
         if may_ask and await _async_device_wants_password(
-            self.hass, _device_base_urls(data),
+            self.hass, urls, fingerprint,
         ):
             self._pending_title = title
             self._pending_data = data
@@ -501,6 +584,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self.hass,
                 _device_base_urls(self._pending_data),
                 user_input[CONF_PASSWORD],
+                parse_fingerprint(self._pending_data.get(CONF_TLS_FINGERPRINT)),
             )
             if error is None:
                 data = dict(self._pending_data)
@@ -516,9 +600,17 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
     async def async_step_reauth(
-        self, entry_data: Mapping[str, Any],  # noqa: ARG002  (Home Assistant's signature)
+        self, entry_data: Mapping[str, Any],
     ) -> ConfigFlowResult:
-        """The device answered 401: it asks for its admin password."""
+        """The device asks for something only the user can give.
+
+        Its admin password (it answered 401), or a word on its certificate:
+        it shows another one than the kept one, or says its encrypted
+        connection is off (helpers.note_device_certificate_changed starts
+        the flow with REAUTH_CERTIFICATE in its data).
+        """
+        if entry_data.get(REAUTH_CERTIFICATE):
+            return await self.async_step_certificate()
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
@@ -528,15 +620,30 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         entry = self._get_reauth_entry()
         errors: dict[str, str] = {}
         if user_input is not None:
-            token, error = await _async_exchange_password(
-                self.hass, _device_base_urls(entry.data), user_input[CONF_PASSWORD],
+            urls = _device_base_urls(entry.data)
+            # Over https when the device has it: to the kept certificate,
+            # or to the one learned here for an entry that has none yet.
+            fingerprint = parse_fingerprint(entry.data.get(CONF_TLS_FINGERPRINT))
+            learned = (
+                await _async_learn_certificate(self.hass, urls)
+                if fingerprint is None
+                else None
             )
+            token, error = await _async_exchange_password(
+                self.hass, urls, user_input[CONF_PASSWORD], fingerprint or learned,
+            )
+            if error == "certificate_changed":
+                # Not a matter of the password: the device is not the one
+                # this entry knows. The password was not sent.
+                return await self.async_step_certificate()
             if error is None:
                 # A device whose password is off needs no token: a stored
                 # one is dropped with it.
                 data = {k: v for k, v in entry.data.items() if k != CONF_TOKEN}
                 if token is not None:
                     data[CONF_TOKEN] = token
+                if learned is not None:
+                    data[CONF_TLS_FINGERPRINT] = learned.hex()
                 # Scheduled explicitly: async_update_reload_and_abort is not
                 # allowed for entries that keep an update listener.
                 self.hass.config_entries.async_update_entry(entry, data=data)
@@ -548,6 +655,80 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=PASSWORD_SCHEMA,
             errors=errors,
             description_placeholders={"name": entry.title},
+        )
+
+    async def async_step_certificate(
+        self, user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """The device shows another certificate than the kept one: confirm it.
+
+        A factory reset of the device makes a new certificate, and so does
+        somebody between Home Assistant and the device. Both fingerprints
+        are shown; the new one is on the device's own page to compare. The
+        one that is kept on Submit is the one that was shown, not whatever
+        the device shows at that moment. Nothing was sent to the device
+        meanwhile, and nothing is until this is confirmed.
+        """
+        entry = self._get_reauth_entry()
+        kept = parse_fingerprint(entry.data.get(CONF_TLS_FINGERPRINT))
+        if user_input is not None and self._shown_certificate is not None:
+            self.hass.config_entries.async_update_entry(
+                entry,
+                data={
+                    **entry.data,
+                    CONF_TLS_FINGERPRINT: self._shown_certificate.hex(),
+                },
+            )
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
+            return self.async_abort(reason="certificate_accepted")
+
+        shown, answered = await _async_shown_certificate(
+            self.hass, _device_base_urls(entry.data),
+        )
+        if not answered:
+            return self.async_abort(reason="certificate_no_answer")
+        if shown is None:
+            return await self.async_step_certificate_off()
+        if shown == kept:
+            # The kept certificate answers again: nothing to decide.
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
+            return self.async_abort(reason="certificate_unchanged")
+        self._shown_certificate = shown
+        return self.async_show_form(
+            step_id="certificate",
+            description_placeholders={
+                "name": entry.title,
+                "kept": format_fingerprint(kept) if kept else "-",
+                "shown": format_fingerprint(shown),
+            },
+        )
+
+    async def async_step_certificate_off(
+        self, user_input: dict[str, Any] | None = None,
+    ) -> ConfigFlowResult:
+        """The device says its encrypted connection is off: confirm plain http.
+
+        On Submit the kept certificate is dropped and the device is spoken
+        to in clear again, the app token included. Until then nothing is
+        sent to it.
+        """
+        entry = self._get_reauth_entry()
+        if user_input is not None:
+            self.hass.config_entries.async_update_entry(
+                entry,
+                data={
+                    k: v for k, v in entry.data.items() if k != CONF_TLS_FINGERPRINT
+                },
+            )
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
+            return self.async_abort(reason="certificate_dropped")
+        kept = parse_fingerprint(entry.data.get(CONF_TLS_FINGERPRINT))
+        return self.async_show_form(
+            step_id="certificate_off",
+            description_placeholders={
+                "name": entry.title,
+                "kept": format_fingerprint(kept) if kept else "-",
+            },
         )
 
     async def async_step_reconfigure(

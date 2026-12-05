@@ -31,6 +31,7 @@ from .const import (
     OTA_LEGACY_ENDPOINT,
     OTA_V6_ENDPOINT,
 )
+from .device_tls import device_request
 from .entity import MeatPiEntity
 from .exceptions import (
     FirmwareDownloadError,
@@ -38,7 +39,11 @@ from .exceptions import (
     FirmwareVersionNotFoundError,
 )
 from .github_releases import hardware_stream, release_matches_stream
-from .helpers import device_auth_headers, note_device_auth_required
+from .helpers import (
+    device_auth_headers,
+    note_device_auth_required,
+    note_device_certificate_changed,
+)
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -56,6 +61,14 @@ class _DeviceAuthRequiredError(FirmwareUploadError):
 
     Not an aiohttp error on purpose: the fallbacks of the upload (the
     legacy route, the fixed-length body) catch those and try on.
+    """
+
+
+class _DeviceCertificateChangedError(FirmwareUploadError):
+    """The device met an upload with another certificate than the kept one.
+
+    Not an aiohttp error, for the same reason: no fallback is tried, and
+    the firmware file was not sent to whoever answered.
     """
 
 
@@ -252,6 +265,17 @@ class MeatPiUpdateEntity(MeatPiEntity, UpdateEntity):
                 translation_domain=DOMAIN,
                 translation_key="firmware_download_failed",
                 translation_placeholders={"error": str(err)},
+            ) from err
+        except _DeviceCertificateChangedError as err:
+            # No traceback: nothing broke, the user is asked.
+            _LOGGER.warning(
+                "Firmware update of %s not started: the device does not show "
+                "the certificate kept for it",
+                self.config_entry.title,
+            )
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="device_certificate_changed",
             ) from err
         except _DeviceAuthRequiredError as err:
             # No traceback: the device is fine, it asks for its password.
@@ -472,12 +496,27 @@ class MeatPiUpdateEntity(MeatPiEntity, UpdateEntity):
         here. Until 2026-11-29 the 401 of the V6 route was taken for "no
         such route": the legacy route was tried, was refused the same way,
         and the update failed with a general message (issue #1106).
+
+        An entry with a kept certificate uploads over https, to that
+        certificate only (device_tls.device_request). A device that shows
+        another one gets nothing: the user is asked, and the upload ends
+        here.
         """
-        response = await session.post(
-            url,
-            data=data,
-            headers={**headers, **device_auth_headers(self.config_entry)},
-        )
+        address, tls = device_request(self.config_entry, url)
+        try:
+            response = await session.post(
+                address,
+                data=data,
+                headers={**headers, **device_auth_headers(self.config_entry)},
+                **tls,
+            )
+        except aiohttp.ServerFingerprintMismatch as err:
+            note_device_certificate_changed(
+                self.hass, self.config_entry, err.got.hex(),
+            )
+            raise _DeviceCertificateChangedError(
+                "The device shows another certificate than the one kept for it",
+            ) from err
         if response.status == HTTPStatus.UNAUTHORIZED:
             await response.read()  # the connection goes back to the pool
             note_device_auth_required(self.hass, self.config_entry)

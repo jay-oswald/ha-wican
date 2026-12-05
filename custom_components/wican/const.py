@@ -90,6 +90,24 @@ AUTH_FIRMWARE_MIN = "6.0.0-beta.16"  # the first firmware with app tokens
 # One request while a device is added: does it ask for a password?
 AUTH_PREFLIGHT_TIMEOUT = 5  # seconds
 
+# The device's encrypted connection (firmware 6.0.0-beta.18). The device
+# answers on port 443 with a certificate it made itself: no authority signed
+# it, so Home Assistant keeps its SHA-256 from the first contact
+# (CONF_TLS_FINGERPRINT) and from then on speaks https to the device and
+# accepts that certificate only. GET /api/auth/state names the fingerprint
+# and needs no password. An entry without the key speaks plain http, as
+# every entry did before.
+API_AUTH_STATE_PATH = "/api/auth/state"
+CONF_TLS_FINGERPRINT = "tls_fingerprint"  # 64 hex digits
+DEVICE_HTTPS_PORT = 443
+TLS_FINGERPRINT_BYTES = 32  # a SHA-256
+TLS_STATE_TIMEOUT = 5  # seconds for one question about the certificate
+TLS_STATE_MAX_BYTES = 4096  # the answer is a few hundred bytes
+# The flow that asks the user about a device that shows another certificate:
+# Home Assistant's reauthentication flow, started with this member in its
+# data (helpers of device_tls.py, the config flow's certificate steps).
+REAUTH_CERTIFICATE = "certificate_changed"
+
 # Bounds on device API responses. A healthy device is far below these; a
 # glitching or hostile one must not be able to balloon memory or the
 # capability set.

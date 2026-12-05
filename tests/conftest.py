@@ -61,8 +61,18 @@ def mock_capability_probe() -> Generator[MagicMock]:
     support. V6-control tests reconfigure ``async_probe.return_value``. The
     real client class in custom_components.wican.api stays unpatched for
     its own unit tests.
+
+    The two questions about a device's certificate (device_tls.py) stay off
+    the network with it: the answer is "no https", which is every device
+    before firmware 6.0.0-beta.18. A test that overrides this fixture to
+    run the real client gets the real questions too, and answers them from
+    the device simulator.
     """
-    with patch("custom_components.wican.MeatPiApiClient") as client_cls:
+    with (
+        patch("custom_components.wican.MeatPiApiClient") as client_cls,
+        patch("custom_components.wican.async_read_certificate", return_value=None),
+        patch("custom_components.wican.async_says_https_off", return_value=False),
+    ):
         client_cls.return_value = AsyncMock()
         client_cls.return_value.async_probe.return_value = LEGACY_CAPABILITIES
         yield client_cls
@@ -102,14 +112,25 @@ def mock_auth_preflight(
     open device and what every flow was before. Tests of the question
     itself opt out with ``@pytest.mark.real_auth_preflight`` and answer it
     from the device simulator.
+
+    The question before it, "which certificate does the device show"
+    (firmware 6.0.0-beta.18, device_tls.py), is kept off the network the
+    same way: the answer here is "none", a device without https. The same
+    marker opts out of both.
     """
     if request.node.get_closest_marker("real_auth_preflight"):
         yield None
         return
-    with patch(
-        "custom_components.wican.config_flow._async_device_wants_password",
-        return_value=False,
-    ) as preflight:
+    with (
+        patch(
+            "custom_components.wican.config_flow._async_device_wants_password",
+            return_value=False,
+        ) as preflight,
+        patch(
+            "custom_components.wican.config_flow._async_learn_certificate",
+            return_value=None,
+        ),
+    ):
         yield preflight
 
 

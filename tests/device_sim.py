@@ -35,7 +35,11 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
 )
 from yarl import URL
 
-from custom_components.wican.const import CONF_POST_INTERVAL, DOMAIN
+from custom_components.wican.const import (
+    CONF_POST_INTERVAL,
+    CONF_TLS_FINGERPRINT,
+    DOMAIN,
+)
 from tests.conftest import MockConfigEntry
 
 # Marker for "no payload override" (None must stay usable as a payload).
@@ -348,6 +352,28 @@ class SimulatedWebhookFirmware:
         return "applied"
 
 
+def _keep_request_arguments(mocker: AiohttpClientMocker) -> None:
+    """Keep the keyword arguments of the request the mocker is matching.
+
+    The mocker hands a side effect the method, the address and the body.
+    What a real connection also depends on (``ssl``, ``allow_redirects``)
+    is kept on the mocker as ``wican_request_arguments`` for the simulated
+    device to judge. A session takes the mocker's ``match_request`` when
+    it is created, so a simulated device has to exist before the first
+    request of a test (it does: it is what the request is for).
+    """
+    if hasattr(mocker, "wican_request_arguments"):
+        return
+    mocker.wican_request_arguments = {}
+    inner = mocker.match_request
+
+    async def match_request(method: str, url: Any, **kwargs: Any) -> Any:
+        mocker.wican_request_arguments = kwargs
+        return await inner(method, url, **kwargs)
+
+    mocker.match_request = match_request
+
+
 class SimulatedDeviceApi:
     """The device-side HTTP API, wired into the aiohttp mocker.
 
@@ -385,6 +411,28 @@ class SimulatedDeviceApi:
     ``"offline"`` (the device is lost at that request), ``"auth"`` (a 401)
     or ``"error"`` (a 500). False (the default) is an older firmware: the
     status has no lease, the other routes are not there.
+
+    The encrypted connection (firmware 6.0.0-beta.18): :meth:`enable_https`
+    gives the device a certificate (:attr:`certificate`, its SHA-256) and
+    answers on ``https://<host>`` as well. Without one the device is a
+    firmware before that: nothing listens on its port 443 (a connection
+    error) and ``GET /api/auth/state`` is a 404. A request to the https
+    address is judged by its ``ssl`` argument as a real connection is: ``False``
+    accepts any certificate, an aiohttp ``Fingerprint`` must be the
+    certificate's (anything else is aiohttp's ServerFingerprintMismatch,
+    and the device never sees the request), and no argument is the usual
+    check, which a certificate nobody signed cannot pass (a connection
+    error). ``GET /api/auth/state`` names the fingerprint without a
+    password. :attr:`plain_http` ``"redirect"`` answers a request in clear
+    with 307 and the https address, as the firmware does from the home
+    network. :attr:`https_running` False is the setting switched off:
+    nothing answers on https, and the state says so in clear.
+    :attr:`named_fingerprint` makes the device name another fingerprint
+    than the one it shows. :meth:`factory_reset` makes a new certificate.
+    :attr:`tls_seen` keeps (method, path, scheme) of every request served,
+    :attr:`tls_refused` the paths of the requests a certificate turned away,
+    :attr:`redirected` (method, path, Authorization header) of every request
+    in clear that was answered with the redirect.
     """
 
     def __init__(
@@ -461,7 +509,17 @@ class SimulatedDeviceApi:
         self.sleep_refusal: tuple[int, str] | None = None
         self.keep_awake_refusal: tuple[int, str] | None = None
         self.sleep_status_fault: str | None = None
+        # The encrypted connection (see the class docstring).
+        self.certificate: bytes | None = None
+        self.https_running = True
+        self.plain_http = "serve"
+        self.named_fingerprint: str | None = None
+        self.tls_seen: list[tuple[str, str, str]] = []
+        self.tls_refused: list[str] = []
+        self.redirected: list[tuple[str, str, str | None]] = []
+        self._bases: list[URL] = []
         self._aioclient_mock = aioclient_mock
+        _keep_request_arguments(aioclient_mock)
 
         for base in base_urls:
             self.add_base(base)
@@ -469,6 +527,7 @@ class SimulatedDeviceApi:
     def add_base(self, base: str) -> None:
         """Register the device API routes on an additional base URL."""
         base_url = URL(base)
+        self._bases.append(base_url)
         for method, path in (
             ("get", "/api/status"),
             ("get", "/api/settings"),
@@ -491,10 +550,93 @@ class SimulatedDeviceApi:
             ("post", "/api/sleep/keep_awake"),
             ("delete", "/api/sleep/keep_awake"),
             ("post", "/api/sleep/now"),
+            ("get", "/api/auth/state"),
         ):
             getattr(self._aioclient_mock, method)(
                 str(base_url.with_path(path)), side_effect=self._respond,
             )
+        # The device's port 443: every route there as well. What a request
+        # to it comes to is decided when it is made (_meet_certificate).
+        secure = URL.build(scheme="https", host=base_url.host or "")
+        if base_url.scheme == "http" and secure not in self._bases:
+            self.add_base(str(secure))
+
+    # -- the encrypted connection -------------------------------------------
+
+    def enable_https(self, certificate: bytes | None = None) -> bytes:
+        """Firmware 6.0.0-beta.18: a certificate, and every route on https.
+
+        Returns the certificate's SHA-256. ``GET /api/auth/state`` names
+        it from then on, in clear as well.
+        """
+        self.certificate = certificate or secrets.token_bytes(32)
+        return self.certificate
+
+    def factory_reset(self) -> bytes:
+        """A factory reset: a new certificate, no password, no tokens, no webhook."""
+        self.certificate = secrets.token_bytes(32)
+        self.change_password(None)
+        if self.firmware is not None:
+            self.firmware.changed_on_device(url="", urls=[], enabled=False)
+        return self.certificate
+
+    @property
+    def fingerprint_text(self) -> str:
+        """The fingerprint as the device's page and its state show it."""
+        return self.certificate.hex(":").upper() if self.certificate else ""
+
+    def _meet_certificate(self, url: URL, ssl: Any) -> None:
+        """What a connection to the https port comes to; raises as aiohttp does."""
+        if self.mode == "offline":
+            raise aiohttp.ClientConnectionError("simulated: device offline")
+        if self.mode == "timeout":
+            raise TimeoutError("simulated: request timed out")
+        if self.certificate is None or not self.https_running:
+            raise aiohttp.ClientConnectionError(
+                f"simulated: nothing listens on {url.host}:443",
+            )
+        if ssl is False:
+            return
+        if isinstance(ssl, aiohttp.Fingerprint):
+            if ssl.fingerprint == self.certificate:
+                return
+            self.tls_refused.append(url.path)
+            raise aiohttp.ServerFingerprintMismatch(
+                ssl.fingerprint, self.certificate, url.host or "", 443,
+            )
+        self.tls_refused.append(url.path)
+        raise aiohttp.ClientConnectionError(
+            "simulated: certificate verify failed: self-signed certificate",
+        )
+
+    def _auth_state(self, method: str, url: URL) -> AiohttpClientMockResponse:
+        """GET /api/auth/state, served without a password."""
+        running = self.certificate is not None and self.https_running
+        return self._json(
+            method,
+            url,
+            {
+                "required": self.password is not None,
+                "password_set": self.password is not None,
+                "authenticated": self.password is None,
+                "how": "open" if self.password is None else "none",
+                "min_length": 8,
+                "retry_after": 0,
+                "https": {
+                    "enabled": running,
+                    "running": running,
+                    "port": 443,
+                    "secure": url.scheme == "https",
+                    "plain_http": self.plain_http,
+                    "fingerprint": (
+                        (self.named_fingerprint or self.fingerprint_text)
+                        if running
+                        else ""
+                    ),
+                    "not_after": "2049-12-31",
+                },
+            },
+        )
 
     # -- request counters --------------------------------------------------
 
@@ -536,6 +678,41 @@ class SimulatedDeviceApi:
             raise aiohttp.ClientConnectionError(
                 f"simulated: {url.host} unreachable",
             )
+        request = getattr(self._aioclient_mock, "wican_request_arguments", {})
+        if url.scheme == "https":
+            # The handshake comes first: a certificate that is turned away
+            # means the device never sees the request.
+            self._meet_certificate(url, request.get("ssl"))
+        elif (
+            self.certificate is not None
+            and self.https_running
+            and self.plain_http == "redirect"
+            and self.mode == "ok"
+        ):
+            secure = URL.build(
+                scheme="https",
+                host=url.host or "",
+                path=url.path,
+                query_string=url.query_string,
+            )
+            if request.get("allow_redirects") is False:
+                sent = self._aioclient_mock.mock_calls[-1][3] or {}
+                self.redirected.append(
+                    (method.upper(), url.path, sent.get("Authorization")),
+                )
+                return AiohttpClientMockResponse(
+                    method,
+                    url,
+                    status=307,
+                    json={
+                        "error": "this network is served over https only: "
+                        "the same address with https://",
+                    },
+                    headers={"Location": str(secure)},
+                )
+            # a client that follows the redirect ends up at the https port
+            return await self._respond(method, secure, data)
+        self.tls_seen.append((method.upper(), url.path, url.scheme))
         self.calls.append((method.upper(), url.path))
         # The mocker notes a request (its headers too) before it asks for
         # the answer: its last note is this request.
@@ -552,6 +729,8 @@ class SimulatedDeviceApi:
             if isinstance(authorization, str) and authorization.startswith("Bearer ")
             else None
         )
+        if url.path == "/api/auth/state" and self.certificate is not None:
+            return self._auth_state(method, url)
         if self.password is not None and not self._knows(secret):
             # the firmware's answer to a request without the password
             return AiohttpClientMockResponse(
@@ -561,6 +740,9 @@ class SimulatedDeviceApi:
                 json={"error": "password required"},
                 headers={"WWW-Authenticate": 'Basic realm="WiCAN"'},
             )
+        if url.path == "/api/auth/state":
+            # a firmware before 6.0.0-beta.18 has no such route
+            return self._json(method, url, {"error": "unknown route"}, status=404)
         if url.path in ("/api/auth/token", "/api/auth/tokens"):
             return self._auth(method, url, data, secret)
         if url.path in ("/api/ota/upload", "/upload/ota.bin"):
@@ -1033,6 +1215,7 @@ class MeatPiDeviceSimulator:
         real_registration: bool = False,
         minor_version: int = 3,
         token: str | None = None,
+        tls_fingerprint: bytes | None = None,
     ) -> MockConfigEntry:
         """Create the config entry and set up the integration.
 
@@ -1050,6 +1233,9 @@ class MeatPiDeviceSimulator:
 
         ``token`` is an app token the entry already holds (a device with an
         admin password that Home Assistant was given a token for).
+
+        ``tls_fingerprint`` is a certificate the entry already keeps for
+        the device (its SHA-256): the entry then speaks https to it.
         """
         data: dict[str, Any] = {
             CONF_WEBHOOK_ID: self.webhook_id,
@@ -1067,6 +1253,8 @@ class MeatPiDeviceSimulator:
             data["device_type"] = device_type
         if token is not None:
             data[CONF_TOKEN] = token
+        if tls_fingerprint is not None:
+            data[CONF_TLS_FINGERPRINT] = tls_fingerprint.hex()
         if store_device_id and self.device_id:
             data["device_id"] = self.device_id
 

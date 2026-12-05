@@ -65,9 +65,10 @@ rules:
     status: exempt
     comment: >
       Device pushes to Home Assistant; there is no device connection to
-      validate at config time. The one request a flow makes asks whether
-      the device wants its admin password; a device that does not answer
-      (asleep, away) is added all the same.
+      validate at config time. The requests a flow makes ask which
+      certificate the device shows (firmware 6.0.0-beta.18) and whether it
+      wants its admin password; a device that does not answer (asleep,
+      away) is added all the same.
   test-before-setup:
     status: exempt
     comment: >
@@ -139,6 +140,12 @@ rules:
       catch-up) starts the reauthentication flow; the password is exchanged
       once for an app token (POST /api/auth/token, firmware 6.0.0-beta.16),
       the token is stored and the password is not (test_device_auth.py).
+      The same flow asks about the device's certificate: firmware
+      6.0.0-beta.18 serves https, the integration keeps the certificate's
+      SHA-256 at the first contact and accepts no other, and a device that
+      shows another one, or says its https is off, gets nothing until the
+      user has confirmed (the steps certificate and certificate_off,
+      test_device_tls.py).
   test-coverage:
     status: done
     comment: >

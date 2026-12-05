@@ -49,6 +49,14 @@
         "data_description": {
           "password": "It is sent to the device once, to get a key (an app token) that Home Assistant keeps and uses from then on. The password itself is not stored."
         }
+      },
+      "certificate": {
+        "title": "Device certificate changed",
+        "description": "The MeatPi device **{name}** shows another certificate than the one Home Assistant kept for it.\n\nKept: `{kept}`\n\nShown now: `{shown}`\n\nA factory reset of the device makes a new certificate. So does somebody who sits between Home Assistant and the device. Open the device's web interface from a network you trust (its own Wi-Fi access point, for example) and compare the fingerprint shown now with the one under *All Settings > Web server > Certificate fingerprint*.\n\nSubmit only when the two are the same. Home Assistant then keeps the new certificate and accepts no other. Until then it sends nothing to the device; the data the device sends still arrives."
+      },
+      "certificate_off": {
+        "title": "Encrypted connection switched off",
+        "description": "The MeatPi device **{name}** says that its encrypted connection (HTTPS) is switched off, so the certificate Home Assistant kept for it no longer answers.\n\nKept: `{kept}`\n\nSubmit to speak to the device in clear again. The key Home Assistant holds for the device then travels unencrypted on your network.\n\nTo keep the connection encrypted, close this dialog and switch *HTTPS* back on in the device's web interface (*All Settings > Web server*). Until one of the two is done Home Assistant sends nothing to the device; the data the device sends still arrives."
       }
     },
     "abort": {
@@ -57,7 +65,11 @@
       "no_host": "The discovered device did not provide a usable network address.",
       "not_wican": "The discovered service is not a MeatPi device.",
       "no_url_available": "Home Assistant has no address the device could push to. Check that Home Assistant is connected to the network, or set the Local network URL under Settings > System > Network, then retry setup.",
-      "reauth_successful": "Home Assistant now holds a key for this device. The device's password was not stored."
+      "reauth_successful": "Home Assistant now holds a key for this device. The device's password was not stored.",
+      "certificate_accepted": "Home Assistant now keeps the device's new certificate and accepts no other. If the device was reset to its factory settings, it may ask for its admin password next.",
+      "certificate_dropped": "Home Assistant speaks to this device in clear again. When HTTPS is switched back on on the device, its certificate is kept again at the next contact.",
+      "certificate_unchanged": "The device shows the certificate Home Assistant kept for it again. Nothing was changed.",
+      "certificate_no_answer": "The device did not answer, so there is nothing to compare. It may be asleep or out of range: Home Assistant asks again when the device is back."
     },
     "create_entry": {
       "default": "To send events to Home Assistant, you will need to set up a webhook.\n\nOpen the device's web interface and go to *Settings → Services → Automation → Webhooks*\n\nEnable *Webhooks* and fill in the following webhook in the URL field:\n\n`{webhook_url}`\n\nHome Assistant also registers this automatically when it can reach the device. See [the documentation]({docs_url}) for further details."
@@ -68,7 +80,8 @@
       "invalid_auth": "The device refused this password.",
       "cannot_connect": "The device did not answer. It may be asleep or out of range: try again when it is awake.",
       "firmware_too_old": "This firmware cannot give Home Assistant a key of its own. Update the device to 6.0.0-beta.16 or later (from its web interface), or switch its admin password off.",
-      "tokens_full": "The device already holds eight app tokens. Revoke one on the device, or change its admin password (that revokes all of them), then try again."
+      "tokens_full": "The device already holds eight app tokens. Revoke one on the device, or change its admin password (that revokes all of them), then try again.",
+      "certificate_changed": "The device showed another certificate than a moment ago, so the password was not sent. Close this dialog and add the device again."
     }
   },
   "options": {
@@ -253,6 +266,9 @@
     },
     "device_auth_required": {
       "message": "The device asks for its admin password. Open Settings > Devices & services and enter it where the MeatPi integration asks to re-authenticate."
+    },
+    "device_certificate_changed": {
+      "message": "The device does not show the certificate Home Assistant kept for it, so nothing was sent to it. Open Settings > Devices & services and confirm the device where the MeatPi integration asks to re-authenticate."
     },
     "sleep_not_supported": {
       "message": "The device's firmware cannot be kept awake or put to sleep by Home Assistant. It needs firmware {minimum} or later."

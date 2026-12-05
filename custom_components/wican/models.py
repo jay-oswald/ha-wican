@@ -87,6 +87,11 @@ class MeatPiRuntimeData:
     # entry is reloaded with a new token; no registration and no history
     # catch-up is tried meanwhile (helpers.note_device_auth_required).
     auth_required: bool = False
+    # The device does not show the certificate kept for it (another one,
+    # or its encrypted connection is off). Set until the user has decided
+    # or the kept certificate answers again; nothing is asked of the
+    # device meanwhile (helpers.note_device_certificate_changed).
+    certificate_changed: bool = False
     # History backfill (see history.py): run coalescing + rate limiting,
     # and the last run's counters for diagnostics.
     history_sync_running: bool = False

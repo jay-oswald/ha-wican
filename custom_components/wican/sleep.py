@@ -51,7 +51,12 @@ from .const import (
     STATUS_SLEEP_STATE,
     STATUS_WAKE_AFTER_S,
 )
-from .exceptions import MeatPiApiAuthError, MeatPiApiConnectionError, MeatPiApiError
+from .exceptions import (
+    MeatPiApiAuthError,
+    MeatPiApiCertificateError,
+    MeatPiApiConnectionError,
+    MeatPiApiError,
+)
 from .helpers import api_command_error
 
 if TYPE_CHECKING:
@@ -349,7 +354,7 @@ class KeepAwake:
             return
         try:
             await api.async_keep_awake_end()
-        except MeatPiApiAuthError as err:
+        except (MeatPiApiAuthError, MeatPiApiCertificateError) as err:
             raise api_command_error(self._hass, self._entry, err) from err
         except MeatPiApiError as err:
             _LOGGER.debug(
@@ -445,8 +450,9 @@ class KeepAwake:
             _LOGGER.debug(
                 "%s: keep awake waits for the device (%s)", self._entry.title, err,
             )
-        except MeatPiApiAuthError as err:
-            # the user is asked for the password (the helper starts that)
+        except (MeatPiApiAuthError, MeatPiApiCertificateError) as err:
+            # the user is asked for the password, or about the device's
+            # certificate (the helper starts that)
             raise api_command_error(self._hass, self._entry, err) from err
         except MeatPiApiError as err:
             if _not_supported(err):

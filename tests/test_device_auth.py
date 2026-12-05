@@ -722,7 +722,16 @@ async def test_the_token_goes_to_the_device_only(
     assert outside, "a request to GitHub was made"
     assert all("Authorization" not in (call[3] or {}) for call in outside)
     assert inside
-    assert all((call[3] or {}).get("Authorization") == _bearer(TOKEN) for call in inside)
+    # One request to the device carries nothing: the question about its
+    # certificate (firmware 6.0.0-beta.18), asked before any secret is sent.
+    questions = [call for call in inside if call[1].path == "/api/auth/state"]
+    assert questions
+    assert all("Authorization" not in (call[3] or {}) for call in questions)
+    assert all(
+        (call[3] or {}).get("Authorization") == _bearer(TOKEN)
+        for call in inside
+        if call not in questions
+    )
 
 
 async def test_diagnostics_show_the_state_and_never_the_token(

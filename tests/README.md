@@ -46,6 +46,18 @@ Key building blocks:
   reauthentication flow, the password exchanged for an app token and never
   stored, the token on every request to the device and on none to GitHub, a
   refused token, the removal.
+- `test_device_tls.py`: a device with its encrypted connection (firmware
+  6.0.0-beta.18). The simulator's port 443 (`SimulatedDeviceApi.enable_https`,
+  `certificate`, `https_running`, `plain_http`, `factory_reset`; a request to
+  the https address is judged by its `ssl` argument as a real connection is,
+  `tls_seen`, `tls_refused` and `redirected` keep what was served, turned away
+  and sent on): the certificate kept at the first contact, every request over
+  https to that certificate only, no secret in clear from then on, a redirect
+  that is learned and never followed, another certificate and "https switched
+  off" asking the user (the `certificate` steps) instead of reading as legacy
+  firmware or as an unreachable device, the config flow keeping the
+  certificate before the password step. A simulated device without a
+  certificate is a firmware before that: its port 443 refuses the connection.
 - `test_device_simulation.py` / `test_device_chaos.py` /
   `test_hardening.py` — the hardened-telemetry and failure-injection
   suites.
