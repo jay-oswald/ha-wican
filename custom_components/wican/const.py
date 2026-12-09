@@ -310,6 +310,18 @@ MIN_DEVICE_STALE_SECONDS = 120
 CONF_KEEP_LAST_VALUES = "keep_last_values"
 DEFAULT_KEEP_LAST_VALUES = False
 
+# Where the PID parameter definitions (params.json: each sensor's unit,
+# class and icon) and the device catalog come from. False: the newest ones
+# on GitHub, fetched at each setup and kept in .storage, over the copies this
+# release bundles. True: only the copies this release bundles, so a sensor's
+# unit or class changes only with an integration update the user installs:
+# a unit a newer params.json gives a sensor that had none suppresses its
+# long-term statistics until the user fixes them (the recorder's "units
+# changed" issue). The definitions are shared by every WiCAN entry, so any
+# entry with this on keeps them all on the release's.
+CONF_RELEASE_DEFINITIONS = "release_definitions"
+DEFAULT_RELEASE_DEFINITIONS = False
+
 # Key of the Last seen sensor. The coordinator reads that sensor's restored
 # state at startup, so both sides must agree on its unique id.
 LAST_SEEN_KEY = "last_seen"

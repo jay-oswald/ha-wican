@@ -8,7 +8,9 @@ Runtime updates are fetched from GitHub on every config-entry setup/reload
 (coalesced across concurrent setups, cheap via ETag conditional requests)
 and persisted in Home Assistant's .storage — never into the integration
 package directory. The bundled copy is the offline fallback. Users can
-force a refresh with the "Refresh integration definitions" button.
+force a refresh with the "Refresh integration definitions" button. An entry
+with the release-definitions option on keeps the bundled copy alone in use:
+nothing is fetched and the stored copy is not applied.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from .const import (
     PARAMS_STORAGE_KEY,
     PARAMS_STORAGE_VERSION,
 )
+from .definitions import release_definitions
 from .helpers import async_read_capped
 
 if TYPE_CHECKING:
@@ -371,6 +374,28 @@ class _ParamsManager:
         self._applied_stored = False
         self._etag: str | None = None
         self._last_fetch = 0.0
+        # _PARAMS is the bundled copy until a stored or fetched one applies.
+        self._bundled = True
+
+    async def _async_apply_bundled(self) -> None:
+        """Put the bundled copy back in use, forgetting what was applied.
+
+        So turning the release-definitions option off again applies the
+        stored copy and fetches as at a first setup.
+        """
+        if self._bundled:
+            return
+        bundled = await self._hass.async_add_executor_job(_load_params)
+        _PARAMS.clear()
+        _PARAMS.update(bundled)
+        self._bundled = True
+        self._applied_stored = False
+        self._etag = None
+        self._last_fetch = 0.0
+        _LOGGER.info(
+            "Using this release's parameter definitions (%d parameters)",
+            len(bundled),
+        )
 
     async def _async_apply_stored(self) -> None:
         stored = await self._store.async_load()
@@ -388,6 +413,7 @@ class _ParamsManager:
             self._etag = raw_etag
         _PARAMS.clear()
         _PARAMS.update(validated)
+        self._bundled = False
         _LOGGER.debug(
             "Applied %d stored parameter definitions", len(validated),
         )
@@ -396,9 +422,13 @@ class _ParamsManager:
         """Apply stored params, then fetch updates.
 
         Returns True when new definitions were applied, False when already
-        up to date, None when the fetch failed (stored/bundled kept).
+        up to date or when the release's definitions are asked for, None
+        when the fetch failed (stored/bundled kept).
         """
         async with self._lock:
+            if release_definitions(self._hass):
+                await self._async_apply_bundled()
+                return False
             if not self._applied_stored:
                 self._applied_stored = True
                 try:
@@ -423,6 +453,7 @@ class _ParamsManager:
 
             _PARAMS.clear()
             _PARAMS.update(result.data)
+            self._bundled = False
             self._etag = result.etag
             try:
                 await self._store.async_save(

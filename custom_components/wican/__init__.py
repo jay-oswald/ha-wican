@@ -17,7 +17,7 @@ from uuid import uuid4
 from aiohttp import ClientError, ClientResponseError
 from aiohttp.web import Request, Response
 from homeassistant.components import webhook
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import CONF_WEBHOOK_ID, EVENT_HOMEASSISTANT_STARTED, Platform
 from homeassistant.components.frontend import add_extra_js_url
 from aiohttp import web
@@ -57,8 +57,10 @@ from .const import (
     CONF_HISTORY_SYNC,
     CONF_POST_INTERVAL,
     CONF_READS_PUSH_REPLY,
+    CONF_RELEASE_DEFINITIONS,
     DEFAULT_HISTORY_SYNC,
     DEFAULT_POST_INTERVAL,
+    DEFAULT_RELEASE_DEFINITIONS,
     DOMAIN,
     HISTORY_MAX_FOLLOWUPS,
     HISTORY_SYNC_MIN_INTERVAL,
@@ -1122,6 +1124,9 @@ async def async_setup_entry(  # noqa: C901, PLR0915
         github_coordinator=github_coordinator,
         webhook_id=webhook_id,
         post_interval=post_interval,
+        release_definitions=entry.options.get(
+            CONF_RELEASE_DEFINITIONS, DEFAULT_RELEASE_DEFINITIONS,
+        ),
         device_host=entry.data.get("host"),
         device_ip=entry.data.get("ip"),
         device_vpn_ip=_validated_vpn_ip(entry.data.get("vpn_ip")),
@@ -2105,6 +2110,16 @@ async def _async_entry_updated(hass: HomeAssistant, entry: MeatPiConfigEntry) ->
         return
 
     runtime.coordinator.async_options_updated()
+
+    release = entry.options.get(CONF_RELEASE_DEFINITIONS, DEFAULT_RELEASE_DEFINITIONS)
+    if release != runtime.release_definitions:
+        # The definitions are one copy for every entry, and the sensors take
+        # theirs as they are made: each entry is set up again on the
+        # definitions the option now asks for.
+        for other in hass.config_entries.async_entries(DOMAIN):
+            if other.state is ConfigEntryState.LOADED:
+                hass.config_entries.async_schedule_reload(other.entry_id)
+        return
 
     post_interval = entry.options.get(CONF_POST_INTERVAL, DEFAULT_POST_INTERVAL)
     if post_interval == runtime.post_interval:
