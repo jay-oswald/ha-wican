@@ -21,6 +21,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .catalog import async_refresh_device_catalog
 from .const import DOMAIN, SIGNAL_CAPABILITIES_UPDATED
+from .definitions import release_definitions
 from .entity import MeatPiEntity
 from .exceptions import MeatPiApiConnectionError, MeatPiApiError
 from .param_loader import async_force_params_refresh
@@ -172,6 +173,11 @@ class MeatPiRefreshDefinitionsButton(MeatPiEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         """Fetch fresh definitions and reload the entry to apply them."""
+        if release_definitions(self.hass):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="definitions_follow_release",
+            )
         params_result = await async_force_params_refresh(self.hass)
         catalog_updated = await async_refresh_device_catalog(self.hass)
         if params_result is None and not catalog_updated:

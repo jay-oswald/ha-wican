@@ -18,6 +18,10 @@ Key building blocks:
 - `test_keep_last_values.py` — what entities show while the device is away:
   the keep-last-values option, the Connected sensor, and a device that went
   quiet across a Home Assistant restart.
+- `test_release_definitions.py`: the option to use only this release's
+  definitions: nothing fetched or applied from storage, the sensors set up
+  again as it changes, the catalog the bundled one, and the refresh
+  button refusing.
 - `test_unreachable_device.py`: a device that pushes but that Home
   Assistant cannot reach (asleep at start, on LTE). The repair issue closes
   with a push and the settings still arrive.
