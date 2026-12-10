@@ -115,7 +115,17 @@ class MeatPiDeviceTrackerEntity(
         # makes the registry entry flip-flop depending on which entity
         # registered last (a catalog-branded product showed "MeatPi").
         profile = self.config_entry.runtime_data.device_profile
-        device_info = DeviceInfo(
+
+        # Given only when known, to the constructor: device infos are
+        # dataclasses since Home Assistant 2026.12, set by key is deprecated.
+        optional: dict[str, Any] = {}
+        mac_address = info.get("mac")
+        if mac_address:
+            optional["connections"] = {(CONNECTION_NETWORK_MAC, mac_address)}
+        if info.get("device_id"):
+            optional["serial_number"] = info.get("device_id")
+
+        return DeviceInfo(
             identifiers={(DOMAIN, device_id)},
             manufacturer=profile.manufacturer,
             model=info.get("hw_version") or profile.model,
@@ -126,16 +136,8 @@ class MeatPiDeviceTrackerEntity(
             name=self.config_entry.title,
             sw_version=info.get("fw_version", "Unknown"),
             configuration_url=config_url,
+            **optional,
         )
-
-        mac_address = info.get("mac")
-        if mac_address:
-            device_info["connections"] = {(CONNECTION_NETWORK_MAC, mac_address)}
-
-        if info.get("device_id"):
-            device_info["serial_number"] = info.get("device_id")
-
-        return device_info
 
     @property
     def source_type(self) -> SourceType:

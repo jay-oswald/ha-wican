@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import callback
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
@@ -109,22 +109,24 @@ class MeatPiEntity(CoordinatorEntity[MeatPiDataUpdateCoordinator]):
         # The device-reported hardware version is the most precise model
         # string; fall back to the profile's display model until it arrives.
         profile = self.config_entry.runtime_data.device_profile
-        device_info = DeviceInfo(
+
+        # The MAC address connection (from firmware) and the serial number
+        # (the device_id) are given only when known. Device infos are
+        # dataclasses since Home Assistant 2026.12, so they are passed to the
+        # constructor rather than set by key afterwards (deprecated).
+        optional: dict[str, Any] = {}
+        mac_address = info.get("mac")
+        if mac_address:
+            optional["connections"] = {(CONNECTION_NETWORK_MAC, mac_address)}
+        if info.get("device_id"):
+            optional["serial_number"] = info.get("device_id")
+
+        return DeviceInfo(
             identifiers={(DOMAIN, device_id)},
             manufacturer=profile.manufacturer,
             model=info.get("hw_version") or profile.model,
             name=self.config_entry.title,
             sw_version=info.get("fw_version", "Unknown"),
             configuration_url=config_url,
+            **optional,
         )
-
-        # Add MAC address connection if available (from firmware)
-        mac_address = info.get("mac")
-        if mac_address:
-            device_info["connections"] = {(CONNECTION_NETWORK_MAC, mac_address)}
-
-        # Add serial number if device_id available
-        if info.get("device_id"):
-            device_info["serial_number"] = info.get("device_id")
-
-        return device_info
