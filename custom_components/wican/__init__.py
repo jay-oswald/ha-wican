@@ -135,7 +135,7 @@ from .history import (
 from .models import MeatPiRuntimeData
 from .param_loader import async_update_params_from_github
 from .removed_webhooks import async_get_removed_webhooks, async_release_webhook_at
-from .sleep import KeepAwake, async_request_sleep
+from .sleep import KeepAwake, async_request_sleep, says_short_wake
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -1334,9 +1334,15 @@ async def async_setup_entry(  # noqa: C901, PLR0915
 
         # A device that pushes is clearly awake. If the capability probe has
         # never reached it (device was asleep/unreachable at setup), retry
-        # now — rate-limited — so it still gains its control entities.
+        # now, rate-limited, so it still gains its control entities. Not at
+        # a push of a short wake (firmware 6.0.0-beta.18): the device is
+        # asleep again within seconds, and its next normal push asks.
         runtime = getattr(entry, "runtime_data", None)
-        if runtime is not None and not runtime.probe_successful:
+        if (
+            runtime is not None
+            and not runtime.probe_successful
+            and not says_short_wake(data.get("status"))
+        ):
             now = time.monotonic()
             if (
                 runtime.last_probe_retry == 0.0
@@ -1348,7 +1354,9 @@ async def async_setup_entry(  # noqa: C901, PLR0915
                 )
 
         # This push ended a silence gap: the device may have logged data to
-        # its SD card while away — backfill it into long-term statistics.
+        # its SD card while away, so backfill it into long-term statistics.
+        # (A gap that a push of a short wake ended is named here at the
+        # first push of the next normal wake: the coordinator holds it.)
         if resumed_after_gap:
             _schedule_history_sync(hass, entry)
 
@@ -1941,7 +1949,8 @@ async def _async_probe_capabilities(
         )
 
     # A reachable data_logger device may hold rows recorded while HA was
-    # down or the device was away — catch up (rate-limited, coalesced).
+    # down or the device was away: catch up (rate-limited, coalesced, and
+    # held until its next normal wake when the device is in a short wake).
     if capabilities.has_component(COMPONENT_DATA_LOGGER):
         _schedule_history_sync(hass, entry)
 
@@ -2040,6 +2049,11 @@ def _schedule_history_sync(hass: HomeAssistant, entry: MeatPiConfigEntry) -> Non
         return
     if runtime.auth_required or runtime.certificate_changed:
         return  # the device refuses, or is not asked, until the user decided
+    if runtime.coordinator.hold_catch_up():
+        # In a short wake (firmware 6.0.0-beta.18) the device is asleep
+        # again before a pull is through: the first push of its next normal
+        # wake asks again.
+        return
     now = time.monotonic()
     if (
         runtime.last_history_sync

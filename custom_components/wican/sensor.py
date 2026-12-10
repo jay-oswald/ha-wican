@@ -19,7 +19,7 @@ from homeassistant.components.sensor.const import (
     DEVICE_CLASS_UNITS,
     NON_NUMERIC_DEVICE_CLASSES,
 )
-from homeassistant.const import EntityCategory, Platform
+from homeassistant.const import ATTR_VOLTAGE, EntityCategory, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -27,6 +27,8 @@ from homeassistant.util import dt as dt_util
 
 from .attributes import SENSOR_DESCRIPTIONS, MeatPiSensorEntityDescription, get_sensor_attributes
 from .const import (
+    BATTERY_LOW_TIME_KEY,
+    BATTERY_PROTECT_TIME_KEY,
     DOMAIN,
     LAST_SEEN_KEY,
     MAX_DYNAMIC_PID_SENSORS,
@@ -37,7 +39,7 @@ from .const import (
     SLEEP_STATE_KEY,
     SLEEP_STATES,
 )
-from .entity import MeatPiEntity
+from .entity import MeatPiEntity, async_add_once_reported
 from .param_loader import (
     get_param_device_class,
     get_param_icon,
@@ -441,6 +443,43 @@ def _async_setup_sleep_sensor(
     config_entry.async_on_unload(coordinator.async_add_listener(_async_add))
 
 
+@callback
+def _async_setup_reported_sensors(
+    hass: HomeAssistant,
+    config_entry: MeatPiConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Add the sensors that come with a device's own word in a push.
+
+    The Sleep state sensor (firmware 6.0.0-beta.17, above), and "Battery
+    protection last acted" and "Battery low last warned" (firmware
+    6.0.0-beta.18) in the same way: each at the device's first push that
+    carries its time (0 included: the protection never acted, there is no
+    warning on record), and at once for an entry that had the sensor
+    before.
+    """
+    _async_setup_sleep_sensor(hass, config_entry, async_add_entities)
+    coordinator = config_entry.runtime_data.coordinator
+    async_add_once_reported(
+        hass,
+        config_entry,
+        async_add_entities,
+        Platform.SENSOR,
+        BATTERY_PROTECT_TIME_KEY,
+        lambda: coordinator.sleep.protect_epoch is not None,
+        lambda: MeatPiBatteryProtectTimeSensorEntity(config_entry),
+    )
+    async_add_once_reported(
+        hass,
+        config_entry,
+        async_add_entities,
+        Platform.SENSOR,
+        BATTERY_LOW_TIME_KEY,
+        lambda: coordinator.sleep.low_epoch is not None,
+        lambda: MeatPiBatteryLowTimeSensorEntity(config_entry),
+    )
+
+
 async def async_setup_entry(  # noqa: C901
     hass: HomeAssistant,
     config_entry: MeatPiConfigEntry,
@@ -467,7 +506,7 @@ async def async_setup_entry(  # noqa: C901
             for definition in catalog_sensors
         )
 
-    _async_setup_sleep_sensor(hass, config_entry, async_add_entities)
+    _async_setup_reported_sensors(hass, config_entry, async_add_entities)
 
     DYNAMIC_PID_SENSORS[config_entry.entry_id] = {}
     PID_CONFIG_TABLES[config_entry.entry_id] = PidConfigTables()
@@ -753,6 +792,122 @@ class MeatPiSleepStateSensorEntity(MeatPiEntity, RestoreSensor):
         last = await self.async_get_last_sensor_data()
         if last is not None and last.native_value in SLEEP_STATES:
             self._restored = str(last.native_value)
+        await super().async_added_to_hass()
+
+
+class MeatPiBatteryProtectTimeSensorEntity(MeatPiEntity, RestoreSensor):
+    """When the device's battery protection last acted.
+
+    Read from the device's pushes (firmware 6.0.0-beta.18). The device
+    keeps the time after the battery is back, as the record of it, and a
+    sleeping device wakes once to report a new one: the value is the
+    device's last word and stays, available, while the device is asleep or
+    out of reach. Unknown when the protection never acted, or acted while
+    the device's clock was not set. After a restart of Home Assistant the
+    time from before stands until the device sends it again.
+    """
+
+    __slots__ = ("_restored",)
+
+    def __init__(self, config_entry: MeatPiConfigEntry) -> None:
+        super().__init__(
+            config_entry,
+            MeatPiSensorEntityDescription(
+                key=BATTERY_PROTECT_TIME_KEY,
+                translation_key=BATTERY_PROTECT_TIME_KEY,
+                device_class=SensorDeviceClass.TIMESTAMP,
+                entity_category=EntityCategory.DIAGNOSTIC,
+            ),
+        )
+        self._restored: datetime | None = None
+
+    @property
+    def available(self) -> bool:
+        """Stay available while the device sleeps: its last word stands."""
+        return True
+
+    @property
+    def native_value(self) -> datetime | None:
+        """The time the device last reported, or the one from before a restart."""
+        sleep = self.coordinator.sleep
+        if sleep.protect_epoch is None:
+            return self._restored
+        return sleep.protect_time
+
+    @callback
+    def _async_handle_event(self, webhook_id: str, data: dict[str, str]) -> None:
+        """Handle webhook event (this sensor follows the coordinator)."""
+
+    async def async_added_to_hass(self) -> None:
+        """Take the time from before a restart until the device sends it again."""
+        last = await self.async_get_last_sensor_data()
+        if last is not None and isinstance(last.native_value, datetime):
+            self._restored = last.native_value
+        await super().async_added_to_hass()
+
+
+class MeatPiBatteryLowTimeSensorEntity(MeatPiEntity, RestoreSensor):
+    """When the device last gave its low-battery warning.
+
+    Read from the device's pushes (firmware 6.0.0-beta.18). The warning
+    itself (the Battery low sensor) can be over before Home Assistant hears
+    of it: the battery falls under the level at night with no WiFi in
+    reach, and by the first push after the car is started it is back. The
+    device keeps the time and the reading of its last warning for that,
+    and a time that is new here says that there was one. The ``voltage``
+    attribute is the reading at that warning.
+
+    The device keeps the record while it has power and sends 0 after a
+    power cut: that takes nothing away here. The value is the device's
+    last word and stays, available, while the device is asleep or out of
+    reach, and across a restart of Home Assistant. Unknown as long as no
+    warning is on record.
+    """
+
+    __slots__ = ("_restored", "_restored_volts")
+
+    def __init__(self, config_entry: MeatPiConfigEntry) -> None:
+        super().__init__(
+            config_entry,
+            MeatPiSensorEntityDescription(
+                key=BATTERY_LOW_TIME_KEY,
+                translation_key=BATTERY_LOW_TIME_KEY,
+                device_class=SensorDeviceClass.TIMESTAMP,
+                entity_category=EntityCategory.DIAGNOSTIC,
+            ),
+        )
+        self._restored: datetime | None = None
+        self._restored_volts: float | None = None
+
+    @property
+    def available(self) -> bool:
+        """Stay available while the device sleeps: its last word stands."""
+        return True
+
+    @property
+    def native_value(self) -> datetime | None:
+        """The time of the last warning on record, or the one from before a restart."""
+        return self.coordinator.sleep.low_time or self._restored
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """The reading at that warning (None: not known)."""
+        volts = self.coordinator.sleep.low_volts or self._restored_volts
+        return {ATTR_VOLTAGE: volts or None}
+
+    @callback
+    def _async_handle_event(self, webhook_id: str, data: dict[str, str]) -> None:
+        """Handle webhook event (this sensor follows the coordinator)."""
+
+    async def async_added_to_hass(self) -> None:
+        """Take the record from before a restart: it stands until a newer one."""
+        last = await self.async_get_last_sensor_data()
+        if last is not None and isinstance(last.native_value, datetime):
+            self._restored = last.native_value
+        state = await self.async_get_last_state()
+        volts = state.attributes.get(ATTR_VOLTAGE) if state is not None else None
+        if isinstance(volts, (int, float)) and not isinstance(volts, bool):
+            self._restored_volts = float(volts)
         await super().async_added_to_hass()
 
 

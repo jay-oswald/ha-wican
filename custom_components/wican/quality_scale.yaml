@@ -113,7 +113,11 @@ rules:
       (opt-in, default off) lets the reading entities (status and PID sensors,
       location) hold their last value instead; link and control entities still
       go unavailable, and the always-available Connected and Last seen sensors
-      report the absence.
+      report the absence. The battery alerts of firmware 6.0.0-beta.18
+      (Battery low, Battery low last warned, Battery protection, Battery
+      protection last acted) stay available on what the device last
+      reported, like the Sleep state sensor: a sleeping device wakes for
+      seconds to report them and sleeps again (test_battery_alerts.py).
   integration-owner:
     status: done
   log-when-unavailable:
@@ -228,8 +232,9 @@ rules:
     status: done
     comment: >
       Static sensor/binary_sensor/button/switch entities use icons.json (the
-      restart button and the Connected sensor inherit their device-class
-      icons), and so do the sleep and keep_awake actions.
+      restart button, the Connected sensor and the battery alerts of
+      firmware 6.0.0-beta.18 inherit their device-class icons), and so do
+      the sleep and keep_awake actions.
       Dynamic PID sensors use runtime
       device_class-derived icons (keys unknown ahead of time); device_tracker
       uses a single fixed icon.

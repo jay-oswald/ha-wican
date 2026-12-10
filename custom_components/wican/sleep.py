@@ -15,6 +15,11 @@ goes to sleep. This module holds what Home Assistant makes of that:
   lease is set again as soon as the device pushes;
 - :func:`async_request_sleep`: the one way a sleep is asked for (the
   button, the action), with the device's refusals in the user's words.
+
+Firmware 6.0.0-beta.18 adds the battery alerts to the pushes (the
+low-battery warning and the battery protection, each with the record of its
+last time) and the short wake: a device that is up for seconds, only to
+send something, has not woken up as far as Home Assistant is concerned.
 """
 
 from __future__ import annotations
@@ -32,6 +37,9 @@ from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    BATTERY_RECORD_MAX_VOLTS,
+    BATTERY_RECORD_TIME_AHEAD_SECONDS,
+    BATTERY_RECORD_TIME_MIN,
     DEVICE_SLEEP_CAUSE_NONE,
     DEVICE_SLEEP_STATE_SLEEPING,
     DOMAIN,
@@ -45,7 +53,14 @@ from .const import (
     SLEEP_STATE_AWAKE,
     SLEEP_STATE_COUNTDOWN,
     SLEEP_TIME_JITTER_SECONDS,
+    STATUS_BATTERY_LOW,
+    STATUS_BATTERY_LOW_LAST_TIME,
+    STATUS_BATTERY_LOW_LAST_V,
+    STATUS_BATTERY_PROTECT,
+    STATUS_BATTERY_PROTECT_TIME,
+    STATUS_BATTERY_PROTECT_V,
     STATUS_KEEP_AWAKE_S,
+    STATUS_SHORT_WAKE,
     STATUS_SLEEP_CAUSE,
     STATUS_SLEEP_IN_S,
     STATUS_SLEEP_STATE,
@@ -93,6 +108,46 @@ class DeviceSleep:
     kept_awake_until: datetime | None = None
     # The wake time of a sleep that was asked for, as last reported.
     wake_after: int = 0
+    # Up only to send something (a battery alert, what a rule that runs
+    # while it sleeps had to send) and back in the sleep it left within
+    # seconds (firmware 6.0.0-beta.18, which says so in every push). Not a
+    # wake: see sleep_state().
+    short_wake: bool = False
+    # The battery alerts (firmware 6.0.0-beta.18): the low-battery warning
+    # stands; the battery protection acted and the battery has not
+    # recovered. None: the device has not sent the key (older firmware, or
+    # no push carried it since Home Assistant started).
+    battery_low: bool | None = None
+    battery_protect: bool | None = None
+    # The record of the last time the battery protection acted: the reading
+    # in volts and the time in epoch seconds. 0: it never did (the time
+    # alone 0: the device's clock was not set). None: not sent, as above.
+    protect_volts: float | None = None
+    protect_epoch: int | None = None
+    # The record of the last low-battery warning since power was applied to
+    # the device: the reading in volts and the time in epoch seconds. The
+    # warning itself can be over before a push gets through (the battery
+    # under the level at night, out of reach, and back by the morning's
+    # first push, which says battery_low false): a time that is new says
+    # that there was one. 0: the device has no record, and it has none any
+    # more after a power cut, so a 0 does not take a known one away (see
+    # _taken_low_record). None: not sent, as above.
+    low_volts: float | None = None
+    low_epoch: int | None = None
+
+    @property
+    def protect_time(self) -> datetime | None:
+        """When the battery protection last acted (None: never, or not known)."""
+        if not self.protect_epoch:
+            return None
+        return dt_util.utc_from_timestamp(self.protect_epoch)
+
+    @property
+    def low_time(self) -> datetime | None:
+        """When the device last gave its low-battery warning (None: no record)."""
+        if not self.low_epoch:
+            return None
+        return dt_util.utc_from_timestamp(self.low_epoch)
 
 
 def _seconds(value: Any) -> int | None:
@@ -100,6 +155,40 @@ def _seconds(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     if not 0 <= value <= SLEEP_MAX_SECONDS:
+        return None
+    return int(value)
+
+
+def _flag(value: Any) -> bool | None:
+    """A yes or a no a device may claim, or None for anything else."""
+    return value if isinstance(value, bool) else None
+
+
+def _record_volts(value: Any) -> float | None:
+    """The reading in a record of the battery alerts, or None for anything else.
+
+    The records: the battery protection's last time, the last low-battery
+    warning. 0 is a reading the device does send: there is no such record.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not 0 <= value <= BATTERY_RECORD_MAX_VOLTS:
+        return None
+    return float(value)
+
+
+def _record_epoch(value: Any, now: datetime) -> int | None:
+    """The time in a record of the battery alerts, or None for anything else.
+
+    0 is a time the device does send: there is no such record, or the
+    device's clock was not set when it was made.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value == 0:
+        return 0
+    latest = now.timestamp() + BATTERY_RECORD_TIME_AHEAD_SECONDS
+    if not BATTERY_RECORD_TIME_MIN <= value <= latest:
         return None
     return int(value)
 
@@ -149,6 +238,65 @@ def _taken_keys(
     return sleep
 
 
+def says_short_wake(status: Any) -> bool:
+    """Whether a push's status says that the device is up only to send something.
+
+    Firmware 6.0.0-beta.18 puts ``short_wake`` into every push, the last one
+    of a short wake included (``sleeping`` and ``short_wake`` together).
+    Anything but a plain yes is no: a missing key is an older firmware.
+    """
+    return isinstance(status, dict) and status.get(STATUS_SHORT_WAKE) is True
+
+
+def _taken_low_record(
+    held: DeviceSleep, status: dict[str, Any], now: datetime,
+) -> DeviceSleep:
+    """The record of the last low-battery warning a push carries, over the one held.
+
+    The device keeps that record while it has power and sends 0 once it
+    has lost it (a power cut). A 0 leaves a time or a reading that is
+    known, and is taken only where nothing is: "no record" is the device's
+    word as well.
+    """
+    sleep = held
+    volts = _record_volts(status.get(STATUS_BATTERY_LOW_LAST_V))
+    if volts or (volts is not None and not held.low_volts):
+        sleep = replace(sleep, low_volts=volts)
+
+    epoch = _record_epoch(status.get(STATUS_BATTERY_LOW_LAST_TIME), now)
+    if epoch or (epoch is not None and not held.low_epoch):
+        sleep = replace(sleep, low_epoch=epoch)
+    return sleep
+
+
+def _taken_alert_keys(
+    held: DeviceSleep, status: dict[str, Any], now: datetime,
+) -> DeviceSleep:
+    """The battery alerts a push carries, over the ones held.
+
+    Firmware 6.0.0-beta.18. A key that is missing (a push in ``changed``
+    mode, an older firmware) or that holds something else than it should
+    leaves what is held.
+    """
+    sleep = held
+    battery_low = _flag(status.get(STATUS_BATTERY_LOW))
+    if battery_low is not None:
+        sleep = replace(sleep, battery_low=battery_low)
+
+    battery_protect = _flag(status.get(STATUS_BATTERY_PROTECT))
+    if battery_protect is not None:
+        sleep = replace(sleep, battery_protect=battery_protect)
+
+    volts = _record_volts(status.get(STATUS_BATTERY_PROTECT_V))
+    if volts is not None:
+        sleep = replace(sleep, protect_volts=volts)
+
+    epoch = _record_epoch(status.get(STATUS_BATTERY_PROTECT_TIME), now)
+    if epoch is not None:
+        sleep = replace(sleep, protect_epoch=epoch)
+    return _taken_low_record(sleep, status, now)
+
+
 def updated_sleep(previous: DeviceSleep, status: Any, now: datetime) -> DeviceSleep:
     """Fold one push's status into what is known about the device's sleep.
 
@@ -156,6 +304,13 @@ def updated_sleep(previous: DeviceSleep, status: Any, now: datetime) -> DeviceSl
     out what did not change. ``sleep_state`` is the exception, the firmware
     sends it with every push. A status without it leaves a device that
     never sent one as it is (older firmware).
+
+    ``short_wake`` (firmware 6.0.0-beta.18) is in every push as well, so it
+    is read from each one and never held: a push without it is no short
+    wake. The last push of a short wake says ``sleeping`` and
+    ``short_wake`` together: the device is asleep then and the short wake
+    is over, whatever the next start is says so itself. The battery alerts
+    are the device's last word: they stay when it says that it sleeps.
     """
     if not isinstance(status, dict):
         return previous
@@ -165,22 +320,37 @@ def updated_sleep(previous: DeviceSleep, status: Any, now: datetime) -> DeviceSl
 
     # A device that pushes without saying `sleeping` is awake: the firmware
     # puts the key into every push, so a missing one is an older firmware
-    # put on a device that had said it sleeps.
+    # put on a device that had said it sleeps. The same goes for
+    # `short_wake`: without the key the Sleep state cannot stick on asleep.
     sleep = replace(
-        _taken_keys(previous, status, now),
+        _taken_alert_keys(_taken_keys(previous, status, now), status, now),
         reported=True,
         asleep=state == DEVICE_SLEEP_STATE_SLEEPING,
+        short_wake=says_short_wake(status),
     )
 
     if sleep.asleep:
         # Going to sleep now: nothing counts any more, a lease is over, and
-        # a wake time starts to run (it is counted from the entry).
-        wakes_at = previous.wakes_at if previous.asleep else (
+        # a wake time starts to run (it is counted from the entry). A short
+        # wake (this push says so itself) goes back into the sleep it left:
+        # that sleep's wake time stands, and the short wake is over.
+        same_sleep = previous.asleep or sleep.short_wake
+        wakes_at = previous.wakes_at if same_sleep else (
             now + timedelta(seconds=sleep.wake_after) if sleep.wake_after else None
         )
-        return replace(sleep, sleeps_at=None, kept_awake_until=None, wakes_at=wakes_at)
+        return replace(
+            sleep,
+            short_wake=False,
+            sleeps_at=None,
+            kept_awake_until=None,
+            wakes_at=wakes_at,
+        )
     if sleep.cause == DEVICE_SLEEP_CAUSE_NONE:
         sleep = replace(sleep, sleeps_at=None)
+    if sleep.short_wake:
+        # Up for seconds, only to send something: still in the sleep it
+        # left, whose wake time stands.
+        return sleep
     return replace(sleep, wakes_at=None)
 
 
@@ -191,10 +361,16 @@ def sleep_state(sleep: DeviceSleep, online: bool | None) -> str | None:
     quiet without a word (out of range, power cut, its last push lost) is
     not known to be asleep: the state is unknown then, and the Connected
     sensor says that it is away.
+
+    A short wake (firmware 6.0.0-beta.18) is not a wake: the device is up
+    for seconds, only to send something, and goes back into the sleep it
+    left. It stays ``asleep`` until the device says that the wake has
+    become a normal one, so nothing that waits for ``awake`` reads a
+    battery alert as the car coming back.
     """
     if not sleep.reported:
         return None
-    if sleep.asleep:
+    if sleep.asleep or sleep.short_wake:
         return SLEEP_STATE_ASLEEP
     if online is False:
         return None

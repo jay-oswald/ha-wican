@@ -276,6 +276,18 @@ STATUS_SLEEP_CAUSE = "sleep_cause"
 STATUS_SLEEP_IN_S = "sleep_in_s"
 STATUS_KEEP_AWAKE_S = "keep_awake_s"
 STATUS_WAKE_AFTER_S = "wake_after_s"
+# The battery alerts and the short wake (firmware 6.0.0-beta.18): seven
+# more status keys. `short_wake` is in every push, like `sleep_state`; the
+# other six ride every full push (the first one of a start, the one after
+# a push that was not taken) and then the pushes in which they changed. An
+# older firmware sends none.
+STATUS_SHORT_WAKE = "short_wake"
+STATUS_BATTERY_LOW = "battery_low"
+STATUS_BATTERY_LOW_LAST_TIME = "battery_low_last_time"
+STATUS_BATTERY_LOW_LAST_V = "battery_low_last_v"
+STATUS_BATTERY_PROTECT = "battery_protect"
+STATUS_BATTERY_PROTECT_V = "battery_protect_v"
+STATUS_BATTERY_PROTECT_TIME = "battery_protect_time"
 DEVICE_SLEEP_STATE_SLEEPING = "sleeping"
 DEVICE_SLEEP_CAUSE_NONE = "none"
 # The Sleep state sensor's values.
@@ -293,6 +305,19 @@ SLEEP_TIME_JITTER_SECONDS = 5
 SLEEP_MAX_SECONDS = 8 * 24 * 3600
 KEEP_AWAKE_KEY = "keep_awake"
 SLEEP_NOW_KEY = "sleep_now"
+# The battery alerts' entities (firmware 6.0.0-beta.18).
+BATTERY_LOW_KEY = "battery_low"
+BATTERY_LOW_TIME_KEY = "battery_low_time"
+BATTERY_PROTECT_KEY = "battery_protect"
+BATTERY_PROTECT_TIME_KEY = "battery_protect_time"
+# Bounds on the two records of the battery alerts (the last low-battery
+# warning, the battery protection's last time), as a device may claim
+# them: a reading no car battery gives is none, and neither is a time from
+# before any device clock was set (the firmware's own test of a set clock)
+# or one more than a day ahead.
+BATTERY_RECORD_MAX_VOLTS = 40.0
+BATTERY_RECORD_TIME_MIN = 1_700_000_000
+BATTERY_RECORD_TIME_AHEAD_SECONDS = 24 * 3600
 # Seconds between two catch-up runs of one entry that pushes trigger. It
 # was 300 until 2.0.0-beta2: a car home again within five minutes of the
 # last run (Home Assistant's start, a short trip, WiFi at the edge of its

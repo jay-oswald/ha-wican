@@ -28,7 +28,7 @@ from .const import (
     MIN_DEVICE_STALE_SECONDS,
     WICAN_DATA_UPDATE_INTERVAL,
 )
-from .sleep import DeviceSleep, updated_sleep
+from .sleep import DeviceSleep, says_short_wake, updated_sleep
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -85,6 +85,9 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._keep_last_values = self._keep_last_values_option()
         # What the device last said about sleep (firmware 6.0.0-beta.17).
         self._sleep = DeviceSleep()
+        # A silence ended with a push of a short wake (firmware
+        # 6.0.0-beta.18): its catch-up waits for a normal wake.
+        self._catch_up_waits = False
 
         super().__init__(
             hass,
@@ -289,9 +292,10 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         This is called by the webhook handler when new data arrives.
         It updates the coordinator's data and notifies all listeners.
 
-        Returns True when this push ended a data gap (the device had been
-        silent past the staleness threshold) — the trigger for the SD-card
-        history backfill.
+        Returns True when this push is the one to start the SD-card history
+        backfill at: it ended a data gap (the device had been silent past
+        the staleness threshold), or a push of a short wake did and the
+        backfill waited for this one (_catch_up_due).
         """
         # Defensive: ignore malformed (non-object) payloads instead of raising,
         # so a misbehaving device cannot break state updates for others.
@@ -357,7 +361,37 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._sleep.asleep:
             self._async_note_asleep(first=not was_asleep)
 
-        return resumed_after_gap
+        return self._catch_up_due(resumed_after_gap, data.get("status"))
+
+    def _catch_up_due(self, gap_ended: bool, status: Any) -> bool:
+        """Whether the catch-up of a gap starts at this push.
+
+        At the push that ended the gap, unless that push says the device is
+        in a short wake (firmware 6.0.0-beta.18): it is up for seconds, to
+        send something, and a pull of its log would be cut in the middle.
+        The catch-up then waits for the first push that does not say so,
+        the first one of a normal wake, however soon after the short wake
+        that one comes. The gap itself is kept until the log is read
+        (take_data_gaps).
+        """
+        if says_short_wake(status):
+            self._catch_up_waits = self._catch_up_waits or gap_ended
+            return False
+        waited, self._catch_up_waits = self._catch_up_waits, False
+        return gap_ended or waited
+
+    def hold_catch_up(self) -> bool:
+        """Hold a catch-up that is asked for while the device is in a short wake.
+
+        A push of a short wake asks for none (_catch_up_due), but a probe
+        that such a push set off (a new address, a new firmware version)
+        and that reached the device does. True: it is held, and the first
+        push of a normal wake starts it.
+        """
+        if not self._sleep.short_wake:
+            return False
+        self._catch_up_waits = True
+        return True
 
     @callback
     def _async_note_asleep(self, *, first: bool) -> None:

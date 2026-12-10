@@ -1464,6 +1464,51 @@ class MeatPiDeviceSimulator:
             wake_after_s=wake_after_s,
         )
 
+    def alert_status(
+        self,
+        state: str = "awake",
+        cause: str = "none",
+        *,
+        short_wake: bool = False,
+        battery_low: bool = False,
+        battery_protect: bool = False,
+        battery_protect_v: float = 0,
+        battery_protect_time: int = 0,
+        battery_low_last_v: float = 0,
+        battery_low_last_time: int = 0,
+        **sleep: int,
+    ) -> dict[str, Any]:
+        """A whole push of firmware 6.0.0-beta.18: the battery alerts' seven keys too.
+
+        The first push of a start, a short wake's included, is such a one,
+        and so is the push after one that Home Assistant did not take. The
+        other pushes are in ``changed`` mode: :meth:`alert_change`.
+        ``battery_low_last_v`` and ``battery_low_last_time`` are the record
+        of the last low-battery warning (0: none since power was applied).
+        """
+        payload = self.sleep_status(state, cause, **sleep)
+        payload["status"].update(
+            short_wake=short_wake,
+            battery_low=battery_low,
+            battery_low_last_v=battery_low_last_v,
+            battery_low_last_time=battery_low_last_time,
+            battery_protect=battery_protect,
+            battery_protect_v=battery_protect_v,
+            battery_protect_time=battery_protect_time,
+        )
+        return payload
+
+    def alert_change(
+        self, state: str = "awake", *, short_wake: bool = False, **changed: Any,
+    ) -> dict[str, Any]:
+        """A push in ``changed`` mode of firmware 6.0.0-beta.18.
+
+        ``sleep_state`` and ``short_wake`` are in every push; ``changed``
+        are the status keys that changed. The last push of a short wake is
+        ``alert_change("sleeping", short_wake=True)``.
+        """
+        return self.status(sleep_state=state, short_wake=short_wake, **changed)
+
     def pids(
         self,
         values: dict[str, Any],

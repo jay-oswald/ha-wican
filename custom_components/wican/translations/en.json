@@ -149,6 +149,17 @@
             "name": "Kept awake until"
           }
         }
+      },
+      "battery_protect_time": {
+        "name": "Battery protection last acted"
+      },
+      "battery_low_time": {
+        "name": "Battery low last warned",
+        "state_attributes": {
+          "voltage": {
+            "name": "Voltage at that warning"
+          }
+        }
       }
     },
     "binary_sensor": {
@@ -160,6 +171,17 @@
       },
       "connected": {
         "name": "Connected"
+      },
+      "battery_low": {
+        "name": "Battery low"
+      },
+      "battery_protect": {
+        "name": "Battery protection",
+        "state_attributes": {
+          "voltage": {
+            "name": "Voltage when it last acted"
+          }
+        }
       }
     },
     "button": {

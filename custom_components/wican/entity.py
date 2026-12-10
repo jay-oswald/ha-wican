@@ -6,6 +6,7 @@ from abc import abstractmethod
 from typing import TYPE_CHECKING
 
 from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -14,9 +15,51 @@ from .const import DOMAIN, MANUFACTURER
 from .coordinator import MeatPiDataUpdateCoordinator
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from homeassistant.const import Platform
+    from homeassistant.core import HomeAssistant
     from homeassistant.helpers.entity import EntityDescription
+    from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
     from . import MeatPiConfigEntry
+
+
+@callback
+def async_add_once_reported(
+    hass: HomeAssistant,
+    config_entry: MeatPiConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+    platform: Platform,
+    key: str,
+    reported: Callable[[], bool],
+    make: Callable[[], MeatPiEntity],
+) -> None:
+    """Add an entity that belongs to a device that reports its value.
+
+    Added at the device's first push that carries the value (``reported``
+    says so), and at once for an entry that had the entity before. A device
+    on a firmware without the value never gets an entity without one.
+    """
+    coordinator = config_entry.runtime_data.coordinator
+    known = (
+        er.async_get(hass).async_get_entity_id(
+            platform, DOMAIN, f"{config_entry.entry_id}_{key}",
+        )
+        is not None
+    )
+    added = False
+
+    @callback
+    def _async_add() -> None:
+        nonlocal added
+        if added or not (known or reported()):
+            return
+        added = True
+        async_add_entities([make()])
+
+    _async_add()
+    config_entry.async_on_unload(coordinator.async_add_listener(_async_add))
 
 
 class MeatPiEntity(CoordinatorEntity[MeatPiDataUpdateCoordinator]):

@@ -62,6 +62,10 @@ WiCAN adapter with the following entities:
 | `sensor` | Sleep state | Awake, Going to sleep or Asleep, as the device says it in its pushes; the attributes name the cause and the times. Firmware 6.0.0-beta.17 or later, see [Sleep](#sleep-keep-the-device-awake-put-it-to-sleep). |
 | `switch` | Keep awake | On: the device is not put to sleep by its sleep delay. Firmware 6.0.0-beta.17 or later. |
 | `button` | Sleep now | Puts the device to sleep. Firmware 6.0.0-beta.17 or later. |
+| `binary_sensor` | Battery low | On while the device's low-battery warning stands: the battery was under the level set on the device for a minute and has not been 0.3 V above it since. Firmware 6.0.0-beta.18 or later, see [The battery alerts](#the-battery-alerts). |
+| `binary_sensor` | Battery protection | On once the device's battery protection has acted (the battery under 11.9 V for 5 minutes: the device goes to sleep whatever its settings say), until the battery is back at the wake-up voltage. The `voltage` attribute is the reading of the last time. Firmware 6.0.0-beta.18 or later. |
+| `sensor` | Battery protection last acted | When the battery protection last acted (diagnostic). Firmware 6.0.0-beta.18 or later. |
+| `sensor` | Battery low last warned | When the device last gave its low-battery warning (diagnostic), with the reading at it as the `voltage` attribute. It also shows a warning that was over before Home Assistant heard of it. Firmware 6.0.0-beta.18 or later. |
 | `button` | Refresh integration definitions | On every device: downloads the latest PID parameter definitions and device catalog from GitHub, then reloads the integration to apply them. Use it when a newly added parameter should show up immediately. It refreshes downloaded definition data only — it does not communicate with the device. |
 
 Dynamic PID sensors are named from the raw OBD-II keys provided by the device,
@@ -106,6 +110,7 @@ on **Keep the last values while the device is offline** for that device (see
 | Restart, Sync time | Unavailable | Unavailable |
 | Connected | Off | Off |
 | Last seen | Time of the last push | Time of the last push |
+| Battery low, Battery low last warned, Battery protection, Battery protection last acted | As the device last reported | As the device last reported |
 
 The same applies after a restart of Home Assistant: a device that went quiet
 before or during the restart starts out as away, not as freshly connected.
@@ -386,7 +391,10 @@ What to expect:
   log is reported in the diagnostics and imports nothing), an SD card, and
   a valid device clock (SNTP or the RTC).
 
-The sync runs automatically when the device reconnects after a gap and
+The sync runs automatically when the device reconnects after a gap (not in
+a wake of a few seconds in which it only sends something, such as a battery
+alert: the catch-up then waits for the next normal wake, see
+[The battery alerts](#the-battery-alerts)) and
 shortly after Home Assistant starts; the **Catch up history** button on
 the device page runs it on request; both can be turned off per device in
 the integration options. The diagnostics download carries the last run
@@ -518,7 +526,10 @@ come at once instead of after minutes of silence. Attributes: `cause` (the
 battery under the sleep voltage, the battery critically low, asked for),
 `sleeps_at`, `wakes_at` (for a sleep with a wake time) and
 `kept_awake_until`. A device that goes quiet without saying so (out of
-Wi-Fi range, a power cut) shows as unknown, not as asleep.
+Wi-Fi range, a power cut) shows as unknown, not as asleep. A device that is
+up for a few seconds only to send something (a battery alert, see
+[The battery alerts](#the-battery-alerts); firmware 6.0.0-beta.18) stays
+`Asleep`: an automation that waits for `Awake` does not run for it.
 
 **Keep awake** (switch): while it is on, the device's sleep delay does not
 put it to sleep. A critically low battery still does (under 11.9 V for 5
@@ -596,6 +607,65 @@ automation:
           device_id: <the WiCAN device>
           wake_after:
             minutes: 30
+```
+
+### The battery alerts
+
+With firmware **6.0.0-beta.18** or later the device says in its pushes how
+the car's battery stands. A sleeping device wakes for a few seconds to say
+so when that changes, if its low-battery warning is switched on (Power
+Saving, "Warn me when the battery is low"), and sleeps again. Four
+entities show it. They appear by themselves on such a device and not on
+older firmware, and they keep what the device last reported while it is
+asleep or out of reach and across a restart of Home Assistant, instead of
+going unavailable.
+
+**Battery low** (binary sensor): on while the device's low-battery warning
+stands. The battery was under the level set on the device for a minute and
+has not been 0.3 V above it since. Off while the warning is switched off on
+the device.
+
+**Battery low last warned** (sensor, diagnostic): the time of the device's
+last low-battery warning, with the reading at it as the `voltage`
+attribute. It is there for the warning that Home Assistant hears of too
+late. The battery falls under the level at night while the car is out of
+Wi-Fi range, and by the time you start the car in the morning and the
+device reaches Home Assistant again, the battery is back: **Battery low**
+never turns on, but this sensor shows a new time. An automation that
+triggers on a change of this sensor hears of every warning, a late one
+included. The device keeps this record while it has power: after a power
+cut it has none, and the sensor keeps the last time it knew.
+
+**Battery protection** (binary sensor): on once the device's battery
+protection has acted. The battery was under 11.9 V for 5 minutes and the
+device went to sleep whatever its settings say, a keep-awake included. It
+turns off when the battery is back at the device's wake-up voltage. The
+`voltage` attribute is the reading of the last time the protection acted.
+
+**Battery protection last acted** (sensor, diagnostic): the time of that
+last time. It and the `voltage` attribute stay after the battery is back,
+as the record of it. Unknown when the protection never acted, or acted
+while the device's clock was not set.
+
+The wake that brings an alert lasts seconds (45 at most) and is not the car
+coming back. The car is not polled in it, so the PID sensors bring nothing
+new, and **Sleep state** stays `Asleep`. The **Connected** sensor does turn
+on for those seconds: the device is sending data. Home Assistant does not
+start a history catch-up in such a wake (the device would be asleep again
+before the download is through): it runs at the next normal wake.
+
+```yaml
+automation:
+  - alias: "WiCAN reports a low battery"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.wican_battery_low
+        to: "on"
+    actions:
+      - action: notify.mobile_app_your_phone
+        data:
+          title: "Vehicle battery low"
+          message: "The WiCAN's low-battery warning is on."
 ```
 
 ## Use cases

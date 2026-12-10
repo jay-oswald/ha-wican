@@ -36,6 +36,21 @@ Key building blocks:
   button and the `sleep` action with the device's refusals, and none of it
   on a firmware without the requests. The simulator serves the three
   routes (`SimulatedDeviceApi.sleep_requests`).
+- `test_battery_alerts.py`: the battery alerts and the short wake of
+  firmware 6.0.0-beta.18. The seven status keys kept across pushes (only
+  what a push carries, nothing a glitching device claims, a time of 0 is
+  "never"), the record of the last low-battery warning (a warning that was
+  over before a push got through shows as a new time, and the 0 a device
+  sends after a power cut takes no known time away), a short wake that the
+  Sleep state sensor does not show as awake (`short_wake` is in every
+  push, and a push without it is no short wake), no history catch-up and
+  no capability probe retry at a push of a short wake (both wait for the
+  next normal wake), and the entities Battery low, Battery low last
+  warned, Battery protection and Battery protection last acted: there with
+  the keys, on the device's last word while it is asleep or out of reach
+  and across a restart of Home Assistant. The simulator sends such a push
+  whole (`MeatPiDeviceSimulator.alert_status`) or in `changed` mode
+  (`alert_change`).
 - `test_push_reply.py`: settings in the push reply. The revision, when a
   body is sent, the five-minute repeat, a pinned device, the revision in a
   registration, quiet registrations after a push, diagnostics.
