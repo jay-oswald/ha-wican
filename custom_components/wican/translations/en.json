@@ -29,6 +29,34 @@
       "zeroconf_confirm": {
         "title": "Discovered MeatPi device",
         "description": "Do you want to add the MeatPi device **{name}** at `{url}` to Home Assistant?"
+      },
+      "auth": {
+        "title": "Device password",
+        "description": "The MeatPi device **{name}** has its admin password switched on, so it refuses every request without it.\n\nEnter the device's admin password (the one its web interface asks for).",
+        "data": {
+          "password": "Admin password of the device"
+        },
+        "data_description": {
+          "password": "It is sent to the device once, to get a key (an app token) that Home Assistant keeps and uses from then on. The password itself is not stored."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Device password",
+        "description": "The MeatPi device **{name}** asks for its admin password: it was switched on or changed on the device, or the key Home Assistant held was revoked there. Until it is given, the data the device sends still arrives, but the control buttons, the history catch-up, the firmware update and the webhook registration do not work.\n\nEnter the device's admin password (the one its web interface asks for).",
+        "data": {
+          "password": "Admin password of the device"
+        },
+        "data_description": {
+          "password": "It is sent to the device once, to get a key (an app token) that Home Assistant keeps and uses from then on. The password itself is not stored."
+        }
+      },
+      "certificate": {
+        "title": "Device certificate changed",
+        "description": "The MeatPi device **{name}** shows another certificate than the one Home Assistant kept for it.\n\nKept: `{kept}`\n\nShown now: `{shown}`\n\nA factory reset of the device makes a new certificate. So does somebody who sits between Home Assistant and the device. Open the device's web interface from a network you trust (its own Wi-Fi access point, for example) and compare the fingerprint shown now with the one under *All Settings > Web server > Certificate fingerprint*.\n\nSubmit only when the two are the same. Home Assistant then keeps the new certificate and accepts no other. Until then it sends nothing to the device; the data the device sends still arrives."
+      },
+      "certificate_off": {
+        "title": "Encrypted connection switched off",
+        "description": "The MeatPi device **{name}** says that its encrypted connection (HTTPS) is switched off, so the certificate Home Assistant kept for it no longer answers.\n\nKept: `{kept}`\n\nSubmit to speak to the device in clear again. The key Home Assistant holds for the device then travels unencrypted on your network.\n\nTo keep the connection encrypted, close this dialog and switch *HTTPS* back on in the device's web interface (*All Settings > Web server*). Until one of the two is done Home Assistant sends nothing to the device; the data the device sends still arrives."
       }
     },
     "abort": {
@@ -36,14 +64,24 @@
       "reconfigure_successful": "[%key:common::config_flow::abort::reconfigure_successful%]",
       "no_host": "The discovered device did not provide a usable network address.",
       "not_wican": "The discovered service is not a MeatPi device.",
-      "no_url_available": "Home Assistant has no address the device could push to. Check that Home Assistant is connected to the network, or set the Local network URL under Settings > System > Network, then retry setup."
+      "no_url_available": "Home Assistant has no address the device could push to. Check that Home Assistant is connected to the network, or set the Local network URL under Settings > System > Network, then retry setup.",
+      "reauth_successful": "Home Assistant now holds a key for this device. The device's password was not stored.",
+      "certificate_accepted": "Home Assistant now keeps the device's new certificate and accepts no other. If the device was reset to its factory settings, it may ask for its admin password next.",
+      "certificate_dropped": "Home Assistant speaks to this device in clear again. When HTTPS is switched back on on the device, its certificate is kept again at the next contact.",
+      "certificate_unchanged": "The device shows the certificate Home Assistant kept for it again. Nothing was changed.",
+      "certificate_no_answer": "The device did not answer, so there is nothing to compare. It may be asleep or out of range: Home Assistant asks again when the device is back."
     },
     "create_entry": {
       "default": "To send events to Home Assistant, you will need to set up a webhook.\n\nOpen the device's web interface and go to *Settings → Services → Automation → Webhooks*\n\nEnable *Webhooks* and fill in the following webhook in the URL field:\n\n`{webhook_url}`\n\nHome Assistant also registers this automatically when it can reach the device. See [the documentation]({docs_url}) for further details."
     },
     "error": {
       "device_mismatch": "Device ID mismatch. Expected {expected}, got {actual}. The device may have been replaced or the configuration is pointing to a different device. Please delete and reconfigure this integration.",
-      "unknown": "Unknown error occurred"
+      "unknown": "Unknown error occurred",
+      "invalid_auth": "The device refused this password.",
+      "cannot_connect": "The device did not answer. It may be asleep or out of range: try again when it is awake.",
+      "firmware_too_old": "This firmware cannot give Home Assistant a key of its own. Update the device to 6.0.0-beta.16 or later (from its web interface), or switch its admin password off.",
+      "tokens_full": "The device already holds eight app tokens. Revoke one on the device, or change its admin password (that revokes all of them), then try again.",
+      "certificate_changed": "The device showed another certificate than a moment ago, so the password was not sent. Close this dialog and add the device again."
     }
   },
   "options": {
@@ -55,7 +93,8 @@
           "history_prefer_live": "Keep the live statistics of hours the device also recorded",
           "history_states": "Show the recorded drive on the History page too",
           "history_states_step": "History detail: seconds between two points of one sensor (0 = every change)",
-          "keep_last_values": "Keep the last values while the device is offline"
+          "keep_last_values": "Keep the last values while the device is offline",
+          "release_definitions": "Use only this release's definitions"
         },
         "data_description": {
           "post_interval": "How often the device pushes data to Home Assistant.",
@@ -63,7 +102,8 @@
           "history_prefer_live": "Off: the recorded hours replace what the live pushes left of the same hour, so the drive's last hour is complete. On: an hour Home Assistant already has is never touched.",
           "history_states": "On: the values the device recorded while it was away are also written as states of that time, so the History page and each sensor's graph show the drive (a point when a value changed, spaced as set below). Home Assistant has no official way to do this: it works on the Home Assistant versions it was tested with and switches itself off on others, where the statistics are still imported. Off: statistics only.",
           "history_states_step": "For the option above. A sensor gets a point on the History page when its recorded value changed, and not sooner than this many seconds after its last point. 0 = every change the device recorded, the finest there is. A smaller number shows short peaks and costs database space and loading time: a point takes about 110 bytes until the recorder purges it (after 10 days by default); a value that changes every second is 3,600 points an hour at 0 and 360 at 10, and a device that reads a few values several times a second can reach 100,000 points an hour at 0. A larger number saves that, and a peak between two points can be missing. The hourly statistics always count every recorded value. One catch-up writes 50,000 points at most and widens the spacing beyond that (the log says so). A change applies to the drives read after it.",
-          "keep_last_values": "Off: the sensors and the location show as unavailable once the device stops sending data (asleep, out of Wi-Fi range). On: they keep their last received value, and the Connected and Last seen sensors tell how current it is. A car that drives out of range keeps showing its last speed and RPM until it is back. ECU Online, Bluetooth Enabled and the device buttons follow the device either way."
+          "keep_last_values": "Off: the sensors and the location show as unavailable once the device stops sending data (asleep, out of Wi-Fi range). On: they keep their last received value, and the Connected and Last seen sensors tell how current it is. A car that drives out of range keeps showing its last speed and RPM until it is back. ECU Online, Bluetooth Enabled and the device buttons follow the device either way.",
+          "release_definitions": "Off: the PID definitions (each sensor's unit, class and icon) and the device catalog are fetched from GitHub at each setup and used over the copies this release bundles, so a parameter merged upstream reaches you without an update. On: only the copies this release bundles, so a sensor's unit or class changes only when you update the integration; a unit given to a sensor that had none suppresses its long-term statistics until you fix them in Developer tools > Statistics. Applies to every WiCAN device: one device with it on keeps them all on this release's definitions. The Refresh integration definitions button does nothing while it is on."
         }
       }
     }
@@ -81,6 +121,50 @@
       },
       "uptime": {
         "name": "Uptime"
+      },
+      "sleep_state": {
+        "name": "Sleep state",
+        "state": {
+          "awake": "Awake",
+          "countdown": "Going to sleep",
+          "asleep": "Asleep"
+        },
+        "state_attributes": {
+          "cause": {
+            "name": "Cause",
+            "state": {
+              "none": "Nothing",
+              "delay": "Battery under the sleep voltage",
+              "critical": "Battery critically low",
+              "request": "Asked for",
+              "guard": "Restarts on a low battery",
+              "test": "Test"
+            }
+          },
+          "sleeps_at": {
+            "name": "Goes to sleep at"
+          },
+          "wakes_at": {
+            "name": "Wakes at"
+          },
+          "kept_awake_until": {
+            "name": "Kept awake until"
+          }
+        }
+      },
+      "battery_protect_time": {
+        "name": "Battery protection last acted"
+      },
+      "battery_low_time": {
+        "name": "Battery low last warned",
+        "state_attributes": {
+          "voltage": {
+            "name": "Voltage at that warning"
+          }
+        }
+      },
+      "last_seen": {
+        "name": "Last seen"
       }
     },
     "binary_sensor": {
@@ -92,6 +176,17 @@
       },
       "connected": {
         "name": "Connected"
+      },
+      "battery_low": {
+        "name": "Battery low"
+      },
+      "battery_protect": {
+        "name": "Battery protection",
+        "state_attributes": {
+          "voltage": {
+            "name": "Voltage when it last acted"
+          }
+        }
       }
     },
     "button": {
@@ -106,6 +201,22 @@
       },
       "catch_up_history": {
         "name": "Catch up history"
+      },
+      "sleep_now": {
+        "name": "Sleep now"
+      }
+    },
+    "switch": {
+      "keep_awake": {
+        "name": "Keep awake",
+        "state_attributes": {
+          "until": {
+            "name": "Until"
+          },
+          "polling": {
+            "name": "Polling the car"
+          }
+        }
       }
     },
     "device_tracker": {
@@ -128,6 +239,10 @@
       "title": "MeatPi device unreachable",
       "description": "Home Assistant could not reach the device \"{device}\" to register its webhook (tried: {endpoints}), and the device is not sending data either.\n\nPlease check that:\n\n1. The device is powered on and connected to the network.\n2. Home Assistant can reach the device at the address above.\n3. The device firewall allows connections on port 80.\n\nA device that is asleep needs no action: the issue clears automatically once the device sends data again or the registration succeeds."
     },
+    "webhook_registration_refused": {
+      "title": "{device} refused its webhook settings",
+      "description": "The device \"{device}\" answered when Home Assistant registered its webhook, but with an error (HTTP {status} from {address}), so it may not send its data to Home Assistant.\n\nPlease check that:\n\n1. The address still belongs to this device. While a device is away, the network may hand its address to another machine.\n2. The device runs a firmware this integration supports.\n\nThe Home Assistant log shows what the device answered. The issue clears automatically once the registration succeeds or the device sends data again."
+    },
     "https_only_server": {
       "title": "{device} cannot push to Home Assistant over HTTPS",
       "description": "Home Assistant's own web server has SSL turned on (`ssl_certificate` under `http:` in configuration.yaml), so it answers over HTTPS only. The device \"{device}\" has no HTTPS support and can only push to a plain http address, so its data cannot reach Home Assistant and its entities stay unavailable.\n\nTo use this device, let a reverse proxy serve HTTPS (for example the NGINX Home Assistant SSL proxy add-on) and leave Home Assistant's own web server on plain http. A WiCAN PRO is not affected: it pushes over HTTPS.\n\nThe issue clears automatically once Home Assistant has a plain http address again."
@@ -139,6 +254,9 @@
     },
     "api_command_failed": {
       "message": "Sending the command to the device failed: {error}"
+    },
+    "definitions_follow_release": {
+      "message": "This integration uses only its release's definitions (the option Use only this release's definitions is on), so there is nothing to refresh."
     },
     "definitions_refresh_failed": {
       "message": "Could not fetch updated definitions from GitHub. Check the internet connection and try again."
@@ -175,6 +293,24 @@
     },
     "gpx_no_points": {
       "message": "No GPS fix was recorded in the last {hours} hour(s). The GPS parameters are recorded with Store and forward on the device."
+    },
+    "device_auth_required": {
+      "message": "The device asks for its admin password. Open Settings > Devices & services and enter it where the MeatPi integration asks to re-authenticate."
+    },
+    "device_certificate_changed": {
+      "message": "The device does not show the certificate Home Assistant kept for it, so nothing was sent to it. Open Settings > Devices & services and confirm the device where the MeatPi integration asks to re-authenticate."
+    },
+    "sleep_not_supported": {
+      "message": "The device's firmware cannot be kept awake or put to sleep by Home Assistant. It needs firmware {minimum} or later."
+    },
+    "sleep_needs_wake_time": {
+      "message": "The device did not go to sleep: its battery is not under the wake-up voltage (the engine is running or a charger is connected), so nothing would wake it again. Use the action \"Put to sleep\" with a wake time."
+    },
+    "sleep_firmware_busy": {
+      "message": "The device did not go to sleep: firmware is being written (its own, the OBD chip's or an ECU's). Try again when that is done."
+    },
+    "sleep_already_asleep": {
+      "message": "The device did not take the request: it is going to sleep already, or has not finished starting."
     }
   },
   "services": {
@@ -189,6 +325,38 @@
         "hours": {
           "name": "Hours back",
           "description": "How many hours back the track reaches, up to 30 days."
+        }
+      }
+    },
+    "sleep": {
+      "name": "Put to sleep",
+      "description": "Puts the device to sleep a few seconds from now, whatever its own sleep setting says. It wakes when its battery voltage rises above the wake-up voltage (the engine starts), and after the wake time when one is given. A keep-awake that Home Assistant holds ends with it. Needs firmware 6.0.0-beta.17 or later.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The MeatPi device to put to sleep."
+        },
+        "wake_after": {
+          "name": "Wake after",
+          "description": "The device wakes by itself after this time (10 seconds to 7 days). Needed while the engine runs or a charger is connected: the battery voltage that would wake the device is there already, and it wakes on that voltage only after the battery has dropped and risen again."
+        }
+      }
+    },
+    "keep_awake": {
+      "name": "Keep awake",
+      "description": "Keeps the device awake for a time: its sleep delay does not put it to sleep until the time is over, and the car stays polled meanwhile. A critically low battery still puts it to sleep. The same as the Keep awake switch, which shows on for that time; switch it off to end it early. A device that is asleep or out of reach is kept awake from the moment it sends data again. Needs firmware 6.0.0-beta.17 or later.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "The MeatPi device to keep awake."
+        },
+        "duration": {
+          "name": "For",
+          "description": "How long to keep it awake (up to 7 days)."
+        },
+        "poll": {
+          "name": "Keep polling the car",
+          "description": "On (the default): the device goes on asking the car for values while it is kept awake, also while the battery is under its sleep voltage, where it would pause by itself. Off: awake only, for a download or a look at its page; the car is left alone under the sleep voltage."
         }
       }
     }

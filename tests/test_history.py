@@ -863,3 +863,36 @@ async def test_sync_unsupported_format_imports_nothing(
     assert any("not JSON lines or CSV" in e for e in result.errors)
     api.async_fs_list.assert_not_called()
     mock_recorder_calls["import"].assert_not_called()
+
+
+async def test_sync_skips_non_measurement_state_classes(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_recorder_calls: dict[str, MagicMock],
+) -> None:
+    """A TOTAL_INCREASING counter is skipped cleanly; a number without a unit is a measurement."""
+    entry = await _entry_with_api(
+        hass,
+        mock_config_entry,
+        pids=("SOC", "KWH_CHARGED", "HV_C_V_MIN_NO"),
+    )
+    entry.runtime_data.api.async_export_log_rows = _export_rows(
+        [
+            {"ts": H1 + 60, "name": "SOC", "value": 80},
+            {"ts": H1 + 60, "name": "KWH_CHARGED", "value": 1500.5},
+            {"ts": H1 + 60, "name": "HV_C_V_MIN_NO", "value": 12},
+        ],
+    )
+
+    result = await async_sync_history(hass, entry)
+
+    assert result.pids_imported == 2
+    assert result.pids_skipped == 1
+    assert result.errors == []
+    imported = sorted(
+        call.args[1]["statistic_id"].rsplit(".", 1)[-1]
+        for call in mock_recorder_calls["import"].call_args_list
+    )
+    assert len(imported) == 2
+    assert imported[0].endswith("_hv_c_v_min_no")
+    assert imported[1].endswith("_soc")

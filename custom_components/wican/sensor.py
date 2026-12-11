@@ -19,35 +19,51 @@ from homeassistant.components.sensor.const import (
     DEVICE_CLASS_UNITS,
     NON_NUMERIC_DEVICE_CLASSES,
 )
-from homeassistant.const import EntityCategory
+from homeassistant.const import ATTR_VOLTAGE, EntityCategory, Platform
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
 
 from .attributes import SENSOR_DESCRIPTIONS, MeatPiSensorEntityDescription, get_sensor_attributes
 from .const import (
+    BATTERY_LOW_TIME_KEY,
+    BATTERY_PROTECT_TIME_KEY,
     DOMAIN,
     LAST_SEEN_KEY,
     MAX_DYNAMIC_PID_SENSORS,
     MAX_PID_CONFIG_FIELD_LENGTH,
-    MAX_PID_KEY_LENGTH,
     PID_VALUE_DECIMALS,
+    SLEEP_STATE_ASLEEP,
+    SLEEP_STATE_KEY,
+    SLEEP_STATES,
 )
-from .entity import MeatPiEntity
+from .entity import MeatPiEntity, async_add_once_reported
 from .param_loader import (
     get_param_device_class,
     get_param_icon,
+    get_param_state_class,
     get_param_unit,
+    infer_device_class_from_unit,
+    is_binary_sensor,
     is_valid_class_unit_combo,
     is_valid_device_class,
 )
 from .pid_config import (
-    PidConfigTables,
+    PID_CONFIG_TABLES,
+    cleanup_entry_pid_state,
+    get_pid_config_tables,
     home_assistant_unit,
-    trimmed_pid_config as _trimmed_pid_config,
+    is_usable_pid_key as _is_usable_pid_key,
+    persist_pid_entities,
+    register_pid_key,
+    trimmed_pid_config as _trimmed_pid_config,  # noqa: F401
 )
+from .sleep import sleep_state
 
 if TYPE_CHECKING:
+    from typing import Final
+
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
     from . import MeatPiConfigEntry
@@ -55,6 +71,44 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 PARALLEL_UPDATES = 0
+
+# Known stored-energy level PIDs (remaining/usable pack capacity, which can
+# decrease as the vehicle drives). Home Assistant requires ENERGY_STORAGE
+# rather than ENERGY for measurement-style energy sensors.
+_ENERGY_LEVEL_PIDS: Final[frozenset[str]] = frozenset(
+    {"HV_CAPACITY_KWH", "HV_CAPACITY_R", "HV_KWH_R"},
+)
+
+# How many decimals to display, per device class. Unit conversions (km -> mi,
+# °C -> °F) run after native_value rounding, and integral doubles lose their
+# fraction in firmware JSON (345 vs 345.00 V). Voltage keeps three decimals:
+# the cells of a traction battery differ by millivolts (3.845 V beside
+# 3.851 V), and three is what a PID value keeps (PID_VALUE_DECIMALS). Sensors
+# without a device class are left alone because units like rpm or cell
+# indices have no sensible blanket default.
+_DEFAULT_PRECISION: Final[dict[SensorDeviceClass, int]] = {
+    SensorDeviceClass.ATMOSPHERIC_PRESSURE: 0,
+    SensorDeviceClass.BATTERY: 1,
+    SensorDeviceClass.CURRENT: 1,
+    SensorDeviceClass.DISTANCE: 1,
+    SensorDeviceClass.DURATION: 0,
+    SensorDeviceClass.ENERGY: 2,
+    SensorDeviceClass.ENERGY_STORAGE: 2,
+    SensorDeviceClass.FREQUENCY: 0,
+    SensorDeviceClass.POWER: 2,
+    SensorDeviceClass.POWER_FACTOR: 1,
+    SensorDeviceClass.PRESSURE: 0,
+    SensorDeviceClass.SPEED: 0,
+    SensorDeviceClass.TEMPERATURE: 1,
+    SensorDeviceClass.VOLTAGE: 3,
+}
+
+
+def _get_pid_precision(device_class: SensorDeviceClass | None) -> int | None:
+    """Return suggested display precision for a PID sensor's device class."""
+    if device_class is None:
+        return None
+    return _DEFAULT_PRECISION.get(device_class)
 
 
 def _get_pid_unit(pid_key: str, config_unit: str | None = None) -> str | None:
@@ -134,6 +188,63 @@ def _class_with_a_unit_of_its_own(
     return device_class
 
 
+def _reclassify_battery_class(
+    device_class: str | SensorDeviceClass | None,
+    unit: str | None,
+) -> str | SensorDeviceClass | None:
+    """Reclassify an overloaded 'battery' device class using the sensor's unit."""
+    is_battery = device_class is SensorDeviceClass.BATTERY or (
+        isinstance(device_class, str) and device_class.strip().lower() == "battery"
+    )
+    if is_battery and unit and unit.strip() != "%":
+        return infer_device_class_from_unit(unit)
+    return device_class
+
+
+def _resolve_energy_device_class(
+    device_class: SensorDeviceClass | None,
+    pid_key: str | None,
+) -> SensorDeviceClass | None:
+    """Map stored-energy level PIDs from ENERGY to ENERGY_STORAGE."""
+    if (
+        device_class is SensorDeviceClass.ENERGY
+        and pid_key
+        and pid_key.upper() in _ENERGY_LEVEL_PIDS
+    ):
+        return SensorDeviceClass.ENERGY_STORAGE
+    return device_class
+
+
+def _get_pid_state_class(
+    device_class: SensorDeviceClass | None,
+    pid_key: str,
+) -> SensorStateClass | None:
+    """Determine the state_class for a PID sensor once proven numeric.
+
+    A number without a unit and without a class (the number of the cell
+    with the lowest voltage, a count) is a measurement like any other. Home
+    Assistant keeps statistics for a sensor that had a state class, and on
+    an install that has them a sensor that lost it is a repair issue of the
+    recorder ("no longer has a state class"), one for every such sensor.
+    """
+    if device_class in NON_NUMERIC_DEVICE_CLASSES:
+        return None
+    hint = (
+        SensorStateClass.TOTAL_INCREASING
+        if get_param_state_class(pid_key) == "total_increasing"
+        else None
+    )
+    if hint is not None:
+        allowed = (
+            DEVICE_CLASS_STATE_CLASSES.get(device_class)
+            if device_class is not None
+            else None
+        )
+        if allowed is None or hint in allowed:
+            return hint
+    return SensorStateClass.MEASUREMENT
+
+
 def _normalize_device_class(
     device_class: str | SensorDeviceClass | None,
     unit: str | None,
@@ -154,8 +265,8 @@ def _normalize_device_class(
     Returns:
         Valid SensorDeviceClass enum or None.
     """
-    # Handle "none" string as None
-    if isinstance(device_class, str) and device_class.lower() == "none":
+    # Handle "none" and empty strings as None
+    if isinstance(device_class, str) and device_class.strip().lower() in ("", "none"):
         device_class = None
 
     # Anything other than a string/enum class is device garbage.
@@ -165,6 +276,11 @@ def _normalize_device_class(
             device_class, pid_key or "sensor",
         )
         device_class = None
+
+    # Firmware vehicle profiles reuse "battery" for any battery-related reading
+    # (such as cell voltages in V or capacity in Ah), whereas HA's battery
+    # class only accepts "%". Reclassify from the unit before params.json fallback.
+    device_class = _reclassify_battery_class(device_class, unit)
 
     # Try to get fallback from params.json if no class provided
     if device_class is None and pid_key:
@@ -186,6 +302,8 @@ def _normalize_device_class(
                 device_class, pid_key or "sensor",
             )
             return None
+
+    device_class = _resolve_energy_device_class(device_class, pid_key)
 
     # A WiCAN device only ever reports JSON scalars, so device classes whose
     # state must be a datetime/date/enum can never be satisfied and would make
@@ -224,15 +342,6 @@ def _pid_enabled_by_default(pid_key: str) -> bool:
     return _HIGH_VOLUME_PID_PATTERN.match(pid_key) is None
 
 
-def _is_usable_pid_key(pid_key: Any) -> bool:
-    """Return True when a device-reported PID key can back a real entity."""
-    return (
-        isinstance(pid_key, str)
-        and bool(pid_key.strip())
-        and len(pid_key) <= MAX_PID_KEY_LENGTH
-    )
-
-
 def _build_pid_entity_description(
     pid_key: str,
     config: Any,
@@ -245,23 +354,27 @@ def _build_pid_entity_description(
     # Home Assistant's spelling ("degC" is its "°C").
     unit = home_assistant_unit(_get_pid_unit(pid_key, config.get("unit")))
     device_class = _normalize_device_class(config.get("class"), unit, pid_key)
+    state_class = _get_pid_state_class(device_class, pid_key)
     icon = _get_pid_icon(pid_key, device_class)
-    # A PID sensor is a measurement once it has shown a number. Home
-    # Assistant takes some classes only as a total (energy, gas, water,
-    # volume): with one of those every sensor is a warning in its log.
-    # The class is left out; the unit and the icon stay.
-    if device_class is not None:
+    # Drop any device_class that does not accept the resolved state_class.
+    # Unknown PIDs tagged "energy" or "volume" stay MEASUREMENT and drop their
+    # device_class (so decreasing levels never look like resetting counters),
+    # while explicit lifetime counters like KWH_CHARGED keep ENERGY with
+    # TOTAL_INCREASING.
+    if device_class is not None and state_class is not None:
         state_classes = DEVICE_CLASS_STATE_CLASSES.get(device_class)
-        if state_classes is not None and SensorStateClass.MEASUREMENT not in state_classes:
+        if state_classes is not None and state_class not in state_classes:
             _LOGGER.debug(
-                "Home Assistant takes %s only as a total, dropping device_class for %s",
-                device_class.value, pid_key,
+                "Home Assistant does not take %s with state_class %s, dropping device_class for %s",
+                device_class.value, state_class.value, pid_key,
             )
             device_class = None
 
+    precision = _get_pid_precision(device_class)
+
     _LOGGER.debug(
-        "PID sensor %s described with unit=%s, device_class=%s, icon=%s",
-        pid_key, unit, device_class, icon,
+        "PID sensor %s described with unit=%s, device_class=%s, state_class=%s, icon=%s",
+        pid_key, unit, device_class, state_class, icon,
     )
 
     return MeatPiSensorEntityDescription(
@@ -269,6 +382,8 @@ def _build_pid_entity_description(
         name=pid_key,
         device_class=device_class,
         native_unit_of_measurement=unit,
+        state_class=state_class,
+        suggested_display_precision=precision,
         icon=icon,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=_pid_enabled_by_default(pid_key),
@@ -305,10 +420,6 @@ def _coerce_numeric_value(value: Any) -> int | float | None:
 
 DYNAMIC_PID_SENSORS: dict[str, dict[str, MeatPiPidSensorEntity]] = {}
 
-# What each loaded entry's device has said about its PID sensors (the
-# config section of its pushes), kept between pushes: see pid_config.py.
-PID_CONFIG_TABLES: dict[str, PidConfigTables] = {}
-
 # The fix's coordinates are sensors too, and every decimal of a degree
 # counts (the fifth is a metre).
 _UNROUNDED_PID_KEYS: frozenset[str] = frozenset({"gps_latitude", "gps_longitude"})
@@ -329,7 +440,29 @@ def _warn_pid_cap_once(entry_id: str) -> None:
     )
 
 
+def _remove_stale_binary_twin(
+    hass: HomeAssistant,
+    entry_id: str,
+    pid_key: str,
+) -> None:
+    """Remove the binary sensor of a name that is a sensor again.
+
+    The way back of binary_sensor._remove_stale_sensor_twin: a name that the
+    definitions in use no longer mark as on/off (a later params.json, or the
+    release's own with the release-definitions option on) gets its sensor
+    back, and the binary sensor it had would stay in the entity registry
+    with nothing providing it.
+    """
+    registry = er.async_get(hass)
+    stale_id = registry.async_get_entity_id(
+        Platform.BINARY_SENSOR, DOMAIN, f"{entry_id}_pid_{pid_key}",
+    )
+    if stale_id is not None:
+        registry.async_remove(stale_id)
+
+
 def _discover_new_pid_entities(
+    hass: HomeAssistant,
     config_entry: MeatPiConfigEntry,
     sensors: dict[str, MeatPiPidSensorEntity],
     pid_data: dict[str, Any],
@@ -338,15 +471,17 @@ def _discover_new_pid_entities(
     """Create entities for PID keys not seen before, respecting the cap."""
     new_entities: list[MeatPiPidSensorEntity] = []
     for pid_key in pid_data:
-        if pid_key in sensors:
+        if pid_key in sensors or is_binary_sensor(pid_key):
             continue
         if not _is_usable_pid_key(pid_key):
             _LOGGER.debug("Ignoring unusable PID key from device: %r", pid_key)
             continue
-        # sensors already includes the entities created this round.
-        if len(sensors) >= MAX_DYNAMIC_PID_SENSORS:
+        if not register_pid_key(
+            config_entry.entry_id, pid_key, limit=MAX_DYNAMIC_PID_SENSORS,
+        ):
             _warn_pid_cap_once(config_entry.entry_id)
             break
+        _remove_stale_binary_twin(hass, config_entry.entry_id, pid_key)
         entity_description = _build_pid_entity_description(
             pid_key, pid_config.get(pid_key, {}),
         )
@@ -356,25 +491,33 @@ def _discover_new_pid_entities(
     return new_entities
 
 
-def _persist_pid_entities(
+def _restore_pid_entities(
     hass: HomeAssistant,
     config_entry: MeatPiConfigEntry,
-    sensors: dict[str, MeatPiPidSensorEntity],
-    pid_config: dict[str, Any],
-) -> None:
-    """Persist the known PID keys and their trimmed config in the entry."""
-    stored_config = config_entry.data.get("config", {})
-    existing_config = dict(stored_config) if isinstance(stored_config, dict) else {}
-    for pid_key in sensors:
-        # Refresh stored config for every known PID (a changed unit or class
-        # takes effect after reload), but only for keys that actually back an
-        # entity so junk keys never reach storage.
-        if pid_key in pid_config:
-            existing_config[pid_key] = _trimmed_pid_config(pid_config[pid_key])
-    new_data = dict(config_entry.data)
-    new_data["pid_keys"] = list(sensors.keys())
-    new_data["config"] = existing_config
-    hass.config_entries.async_update_entry(config_entry, data=new_data)
+) -> list[MeatPiPidSensorEntity]:
+    """Build the PID sensors the entry kept, for setup."""
+    pid_keys = config_entry.data.get("pid_keys", [])
+    if not isinstance(pid_keys, list):
+        _LOGGER.warning("Stored pid_keys is not a list; skipping PID restore")
+        pid_keys = []
+    pid_config = config_entry.data.get("config", {})
+    if not isinstance(pid_config, dict):
+        pid_config = {}
+    restored_entities: list[MeatPiPidSensorEntity] = []
+    for pid_key in pid_keys:
+        if not _is_usable_pid_key(pid_key):
+            _LOGGER.debug("Skipping unusable stored PID key: %r", pid_key)
+            continue
+        if is_binary_sensor(pid_key) or not register_pid_key(config_entry.entry_id, pid_key):
+            continue
+        _remove_stale_binary_twin(hass, config_entry.entry_id, pid_key)
+        entity_description = _build_pid_entity_description(
+            pid_key, pid_config.get(pid_key, {}),
+        )
+        entity = MeatPiPidSensorEntity(config_entry, pid_key, entity_description)
+        DYNAMIC_PID_SENSORS[config_entry.entry_id][pid_key] = entity
+        restored_entities.append(entity)
+    return restored_entities
 
 
 def _build_catalog_sensor_description(
@@ -402,7 +545,78 @@ def _build_catalog_sensor_description(
     )
 
 
-async def async_setup_entry(  # noqa: C901
+@callback
+def _async_setup_sleep_sensor(
+    hass: HomeAssistant,
+    config_entry: MeatPiConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Add the Sleep state sensor to a device that reports its sleep.
+
+    It belongs to a device that says in its pushes what it is about to do
+    about sleep (firmware 6.0.0-beta.17): added at that device's first
+    push, and at once for an entry that had it before. A device on older
+    firmware never gets a sensor without a value.
+    """
+    coordinator = config_entry.runtime_data.coordinator
+    known = (
+        er.async_get(hass).async_get_entity_id(
+            Platform.SENSOR, DOMAIN, f"{config_entry.entry_id}_{SLEEP_STATE_KEY}",
+        )
+        is not None
+    )
+    added = False
+
+    @callback
+    def _async_add() -> None:
+        nonlocal added
+        if added or not (known or coordinator.sleep.reported):
+            return
+        added = True
+        async_add_entities([MeatPiSleepStateSensorEntity(config_entry)])
+
+    _async_add()
+    config_entry.async_on_unload(coordinator.async_add_listener(_async_add))
+
+
+@callback
+def _async_setup_reported_sensors(
+    hass: HomeAssistant,
+    config_entry: MeatPiConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Add the sensors that come with a device's own word in a push.
+
+    The Sleep state sensor (firmware 6.0.0-beta.17, above), and "Battery
+    protection last acted" and "Battery low last warned" (firmware
+    6.0.0-beta.18) in the same way: each at the device's first push that
+    carries its time (0 included: the protection never acted, there is no
+    warning on record), and at once for an entry that had the sensor
+    before.
+    """
+    _async_setup_sleep_sensor(hass, config_entry, async_add_entities)
+    coordinator = config_entry.runtime_data.coordinator
+    async_add_once_reported(
+        hass,
+        config_entry,
+        async_add_entities,
+        Platform.SENSOR,
+        BATTERY_PROTECT_TIME_KEY,
+        lambda: coordinator.sleep.protect_epoch is not None,
+        lambda: MeatPiBatteryProtectTimeSensorEntity(config_entry),
+    )
+    async_add_once_reported(
+        hass,
+        config_entry,
+        async_add_entities,
+        Platform.SENSOR,
+        BATTERY_LOW_TIME_KEY,
+        lambda: coordinator.sleep.low_epoch is not None,
+        lambda: MeatPiBatteryLowTimeSensorEntity(config_entry),
+    )
+
+
+async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: MeatPiConfigEntry,
     async_add_entities: AddEntitiesCallback,
@@ -428,78 +642,53 @@ async def async_setup_entry(  # noqa: C901
             for definition in catalog_sensors
         )
 
+    _async_setup_reported_sensors(hass, config_entry, async_add_entities)
+
     DYNAMIC_PID_SENSORS[config_entry.entry_id] = {}
-    PID_CONFIG_TABLES[config_entry.entry_id] = PidConfigTables()
+    get_pid_config_tables(config_entry.entry_id)
 
     def _cleanup_dynamic_state() -> None:
         DYNAMIC_PID_SENSORS.pop(config_entry.entry_id, None)
-        PID_CONFIG_TABLES.pop(config_entry.entry_id, None)
+        cleanup_entry_pid_state(config_entry.entry_id)
         _PID_CAP_WARNED.discard(config_entry.entry_id)
 
     config_entry.async_on_unload(_cleanup_dynamic_state)
 
-    # Restore PID sensors from config entry
-    pid_keys = config_entry.data.get("pid_keys", [])
-    if not isinstance(pid_keys, list):
-        _LOGGER.warning("Stored pid_keys is not a list; skipping PID restore")
-        pid_keys = []
-    pid_config = config_entry.data.get("config", {})
-    if not isinstance(pid_config, dict):
-        pid_config = {}
-    restored_entities: list[MeatPiPidSensorEntity] = []
-    for pid_key in pid_keys:
-        if not _is_usable_pid_key(pid_key):
-            _LOGGER.debug("Skipping unusable stored PID key: %r", pid_key)
-            continue
-        entity_description = _build_pid_entity_description(
-            pid_key, pid_config.get(pid_key, {}),
-        )
-        entity = MeatPiPidSensorEntity(config_entry, pid_key, entity_description)
-        DYNAMIC_PID_SENSORS[config_entry.entry_id][pid_key] = entity
-        restored_entities.append(entity)
+    restored_entities = _restore_pid_entities(hass, config_entry)
     if restored_entities:
         async_add_entities(restored_entities)
 
     async def _async_process_pid_update(data: dict[str, Any]) -> None:
-        if not isinstance(data, dict):
-            return
-
-        # The platform may have been unloaded between dispatch and this task.
         sensors = DYNAMIC_PID_SENSORS.get(config_entry.entry_id)
         tables = PID_CONFIG_TABLES.get(config_entry.entry_id)
-        if sensors is None or tables is None:
+        if not isinstance(data, dict) or sensors is None or tables is None:
             return
-
         # A v6 device sends its config after a registration and when a
         # table changed, mostly in a push without a single value: it is
         # taken whenever it comes and used when a PID's first value does.
         config_pushed = tables.update(data.get("config"))
-        pid_data = data.get("autopid_data", {})
-        if not isinstance(pid_data, dict):
-            pid_data = {}
+        raw_pid_data = data.get("autopid_data")
+        pid_data = raw_pid_data if isinstance(raw_pid_data, dict) else {}
         if not pid_data and not (config_pushed and sensors):
             return
-
         pid_config = tables.sensors()
         new_entities = _discover_new_pid_entities(
-            config_entry, sensors, pid_data, pid_config,
+            hass, config_entry, sensors, pid_data, pid_config,
         )
         if new_entities:
             async_add_entities(new_entities)
         # Persist on every PID push, not only when a new PID appeared: a
         # corrected unit/class on an already-known PID must survive a
         # restart too. async_update_entry is a no-op when nothing changed.
-        _persist_pid_entities(hass, config_entry, sensors, pid_config)
+        persist_pid_entities(hass, config_entry, pid_config)
 
+    @callback
     def handle_pid_update(webhook_id: str, data: dict[str, Any]) -> None:
         # IMPORTANT: multiple WiCAN entries share the same dispatcher signal.
         # Filter by this entry's webhook_id to avoid cross-device entity creation.
         if webhook_id != config_entry.runtime_data.webhook_id:
             return
-        hass.loop.call_soon_threadsafe(
-            hass.async_create_task,
-            _async_process_pid_update(data),
-        )
+        hass.async_create_task(_async_process_pid_update(data))
 
     # Connect the dispatcher signal to handle_pid_update
     unsub = async_dispatcher_connect(hass, DOMAIN, handle_pid_update)
@@ -612,7 +801,7 @@ class MeatPiLastSeenSensorEntity(MeatPiEntity, RestoreSensor):
             config_entry,
             MeatPiSensorEntityDescription(
                 key=LAST_SEEN_KEY,
-                name="Last seen",
+                translation_key=LAST_SEEN_KEY,
                 device_class=SensorDeviceClass.TIMESTAMP,
                 entity_category=EntityCategory.DIAGNOSTIC,
             ),
@@ -648,6 +837,189 @@ class MeatPiLastSeenSensorEntity(MeatPiEntity, RestoreSensor):
         await super().async_added_to_hass()
 
 
+class MeatPiSleepStateSensorEntity(MeatPiEntity, RestoreSensor):
+    """What the device does about sleep: awake, counting down, or asleep.
+
+    Read from the device's pushes (firmware 6.0.0-beta.17): ``asleep`` from
+    the last push the device sends when it goes to sleep, ``countdown``
+    while something will put it to sleep (the attributes say what, and
+    when), ``awake`` otherwise. Stays available while the device is away,
+    like Connected and Last seen: that it is asleep is what it reports. A
+    device that went quiet without saying so is not known to be asleep:
+    the state is unknown then. After a restart of Home Assistant the state
+    from before stands until the device is heard from.
+    """
+
+    def __init__(self, config_entry: MeatPiConfigEntry) -> None:
+        super().__init__(
+            config_entry,
+            MeatPiSensorEntityDescription(
+                key=SLEEP_STATE_KEY,
+                translation_key=SLEEP_STATE_KEY,
+                device_class=SensorDeviceClass.ENUM,
+                options=list(SLEEP_STATES),
+                entity_category=EntityCategory.DIAGNOSTIC,
+            ),
+        )
+        self._restored: str | None = None
+
+    @property
+    def available(self) -> bool:
+        """Stay available while the device sleeps: that is what it reports."""
+        return True
+
+    @property
+    def native_value(self) -> str | None:
+        """The state from the device's pushes, or the one from before a restart."""
+        sleep = self.coordinator.sleep
+        online = self.coordinator.device_online
+        if sleep.reported:
+            return sleep_state(sleep, online)
+        if self._restored == SLEEP_STATE_ASLEEP or online is not False:
+            return self._restored
+        return None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """What will put the device to sleep, and the times that go with it."""
+        sleep = self.coordinator.sleep
+        if not sleep.reported:
+            return {}
+        return {
+            "cause": sleep.cause,
+            "sleeps_at": sleep.sleeps_at,
+            "wakes_at": sleep.wakes_at,
+            "kept_awake_until": sleep.kept_awake_until,
+        }
+
+    @callback
+    def _async_handle_event(self, webhook_id: str, data: dict[str, str]) -> None:
+        """Handle webhook event (this sensor follows the coordinator)."""
+
+    async def async_added_to_hass(self) -> None:
+        """Take the state from before a restart until the device is heard from."""
+        last = await self.async_get_last_sensor_data()
+        if last is not None and last.native_value in SLEEP_STATES:
+            self._restored = str(last.native_value)
+        await super().async_added_to_hass()
+
+
+class MeatPiBatteryProtectTimeSensorEntity(MeatPiEntity, RestoreSensor):
+    """When the device's battery protection last acted.
+
+    Read from the device's pushes (firmware 6.0.0-beta.18). The device
+    keeps the time after the battery is back, as the record of it, and a
+    sleeping device wakes once to report a new one: the value is the
+    device's last word and stays, available, while the device is asleep or
+    out of reach. Unknown when the protection never acted, or acted while
+    the device's clock was not set. After a restart of Home Assistant the
+    time from before stands until the device sends it again.
+    """
+
+    __slots__ = ("_restored",)
+
+    def __init__(self, config_entry: MeatPiConfigEntry) -> None:
+        super().__init__(
+            config_entry,
+            MeatPiSensorEntityDescription(
+                key=BATTERY_PROTECT_TIME_KEY,
+                translation_key=BATTERY_PROTECT_TIME_KEY,
+                device_class=SensorDeviceClass.TIMESTAMP,
+                entity_category=EntityCategory.DIAGNOSTIC,
+            ),
+        )
+        self._restored: datetime | None = None
+
+    @property
+    def available(self) -> bool:
+        """Stay available while the device sleeps: its last word stands."""
+        return True
+
+    @property
+    def native_value(self) -> datetime | None:
+        """The time the device last reported, or the one from before a restart."""
+        sleep = self.coordinator.sleep
+        if sleep.protect_epoch is None:
+            return self._restored
+        return sleep.protect_time
+
+    @callback
+    def _async_handle_event(self, webhook_id: str, data: dict[str, str]) -> None:
+        """Handle webhook event (this sensor follows the coordinator)."""
+
+    async def async_added_to_hass(self) -> None:
+        """Take the time from before a restart until the device sends it again."""
+        last = await self.async_get_last_sensor_data()
+        if last is not None and isinstance(last.native_value, datetime):
+            self._restored = last.native_value
+        await super().async_added_to_hass()
+
+
+class MeatPiBatteryLowTimeSensorEntity(MeatPiEntity, RestoreSensor):
+    """When the device last gave its low-battery warning.
+
+    Read from the device's pushes (firmware 6.0.0-beta.18). The warning
+    itself (the Battery low sensor) can be over before Home Assistant hears
+    of it: the battery falls under the level at night with no WiFi in
+    reach, and by the first push after the car is started it is back. The
+    device keeps the time and the reading of its last warning for that,
+    and a time that is new here says that there was one. The ``voltage``
+    attribute is the reading at that warning.
+
+    The device keeps the record while it has power and sends 0 after a
+    power cut: that takes nothing away here. The value is the device's
+    last word and stays, available, while the device is asleep or out of
+    reach, and across a restart of Home Assistant. Unknown as long as no
+    warning is on record.
+    """
+
+    __slots__ = ("_restored", "_restored_volts")
+
+    def __init__(self, config_entry: MeatPiConfigEntry) -> None:
+        super().__init__(
+            config_entry,
+            MeatPiSensorEntityDescription(
+                key=BATTERY_LOW_TIME_KEY,
+                translation_key=BATTERY_LOW_TIME_KEY,
+                device_class=SensorDeviceClass.TIMESTAMP,
+                entity_category=EntityCategory.DIAGNOSTIC,
+            ),
+        )
+        self._restored: datetime | None = None
+        self._restored_volts: float | None = None
+
+    @property
+    def available(self) -> bool:
+        """Stay available while the device sleeps: its last word stands."""
+        return True
+
+    @property
+    def native_value(self) -> datetime | None:
+        """The time of the last warning on record, or the one from before a restart."""
+        return self.coordinator.sleep.low_time or self._restored
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """The reading at that warning (None: not known)."""
+        volts = self.coordinator.sleep.low_volts or self._restored_volts
+        return {ATTR_VOLTAGE: volts or None}
+
+    @callback
+    def _async_handle_event(self, webhook_id: str, data: dict[str, str]) -> None:
+        """Handle webhook event (this sensor follows the coordinator)."""
+
+    async def async_added_to_hass(self) -> None:
+        """Take the record from before a restart: it stands until a newer one."""
+        last = await self.async_get_last_sensor_data()
+        if last is not None and isinstance(last.native_value, datetime):
+            self._restored = last.native_value
+        state = await self.async_get_last_state()
+        volts = state.attributes.get(ATTR_VOLTAGE) if state is not None else None
+        if isinstance(volts, (int, float)) and not isinstance(volts, bool):
+            self._restored_volts = float(volts)
+        await super().async_added_to_hass()
+
+
 class MeatPiPidSensorEntity(MeatPiEntity, RestoreSensor):
     """Dynamic PID sensor entity."""
 
@@ -677,15 +1049,15 @@ class MeatPiPidSensorEntity(MeatPiEntity, RestoreSensor):
 
     @property
     def state_class(self) -> SensorStateClass | None:
-        """Return MEASUREMENT once the PID has proven to be numeric.
+        """Return the description's state_class once the PID has proven numeric.
 
         PID values are usually numbers (rpm, temperature) but can be text
-        (gear position, VIN). Latching the state class on the first numeric
+        (gear position, VIN). Latching state_class on the first numeric
         value keeps long-term statistics for numeric PIDs while letting text
         PIDs work instead of failing every state write.
         """
         if self._numeric_seen:
-            return SensorStateClass.MEASUREMENT
+            return self.entity_description.state_class
         return None
 
     def _usable_value(self, raw_value: Any) -> Any:
@@ -743,8 +1115,16 @@ class MeatPiPidSensorEntity(MeatPiEntity, RestoreSensor):
         """
 
     async def async_added_to_hass(self) -> None:
-        """Restore the last known value."""
+        """Restore the last known value and seed from current coordinator data."""
         state = await self.async_get_last_sensor_data()
         if state:
             self._attr_native_value = self._usable_value(state.native_value)
+        # Newly discovered PID entities are added via dispatcher after
+        # coordinator.handle_webhook_data() has already notified existing
+        # listeners, so seed from the current payload instead of leaving the
+        # entity unknown until the next push.
+        data = self.coordinator.data or {}
+        pid_data = data.get("autopid_data")
+        if isinstance(pid_data, dict) and self._pid_key in pid_data:
+            self._attr_native_value = self._usable_value(pid_data[self._pid_key])
         await super().async_added_to_hass()

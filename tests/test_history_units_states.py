@@ -29,6 +29,7 @@ from pytest_homeassistant_custom_component.components.recorder.common import (
 )
 
 from custom_components.wican.api import LogExportPage, MeatPiApiClient
+from custom_components.wican.binary_sensor import pid_value_to_is_on
 from custom_components.wican.catalog import (
     IntegrationPolicy,
     integration_policy,
@@ -59,6 +60,7 @@ from custom_components.wican.history_states import (
     StateSeries,
     async_fill_states,
     coerce_step,
+    format_on_off,
     format_state,
     points_in_gaps,
     schema_allowed,
@@ -709,6 +711,33 @@ def test_a_spacing_of_zero_is_every_change() -> None:
     assert (plain.step, plain.step_used) == (1.0, 1.0)
 
 
+def test_an_on_off_value_is_written_as_on_and_off() -> None:
+    """A binary sensor's series: on for every number but 0, a state per change."""
+    points = [
+        (1000.0, 0.0), (1010.0, 0.0), (1020.0, 1.0), (1030.0, 1.0),
+        (1040.0, 2.5), (1050.0, 0.0),
+    ]
+    result = StateFillResult()
+    chosen = select_states(
+        [StateSeries("binary_sensor.charging", points, float, 0, on_off=True)],
+        [(900.0, 2000.0)],
+        0.0,
+        result,
+        0,
+    )
+    assert chosen == {
+        "binary_sensor.charging": [(1000.0, "off"), (1020.0, "on"), (1050.0, "off")],
+    }
+    assert result.rows_in_gaps == 6
+    assert result.errors == []
+
+
+@pytest.mark.parametrize("value", [0, 0.0, -0.0, 1, 1.0, 2.5, -1, 0.001, 255])
+def test_the_log_and_a_push_read_on_and_off_alike(value: float) -> None:
+    """A logged number is on or off as the same number in a push is."""
+    assert format_on_off(float(value)) == ("on" if pid_value_to_is_on(value) else "off")
+
+
 def test_rows_exactly_one_spacing_apart_are_all_written() -> None:
     """Millisecond stamps as float seconds: a spacing apart does not read as short of it.
 
@@ -982,6 +1011,70 @@ async def test_a_drive_shows_in_history_after_the_return(
     off = await async_sync_history(hass, entry)
     assert off.states["active"] is False
     assert off.states["states_written"] == 0
+
+
+async def test_a_drive_shows_when_the_car_charged(
+    recorder_mock: Recorder,
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """An on/off value of the car is a binary sensor: the drive fills it too.
+
+    Before the on/off values became binary sensors (pull request #132) they
+    were sensors of 0 and 1, and the recorded drive showed in their History
+    as any other value. The catch-up looked its targets up among the
+    sensors only, so the drive would have stopped showing when the car
+    charged. States only: a binary sensor has no statistics.
+    """
+    entry = await _entry(hass, mock_config_entry, pids={"SOC": ("%", "%")})
+    registry = er.async_get(hass)
+    charging = registry.async_get_or_create(
+        "binary_sensor", DOMAIN, f"{entry.entry_id}_pid_CHARGING",
+    ).entity_id
+    soc = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_pid_SOC")
+    now = dt_util.utcnow().timestamp()
+    left, back = now - 3000, now - 20
+    hass.states.async_set(charging, "off", {"device_class": "battery_charging"})
+    hass.states.async_set(soc, "90", {"unit_of_measurement": "%"})
+    await async_wait_recording_done(hass)
+    entry.runtime_data.coordinator._data_gaps.append((left, back))  # noqa: SLF001
+    drive = [
+        {"ts": (left + 60) * 1000, "param": "autopid.CHARGING", "value": 0},
+        {"ts": (left + 60) * 1000, "param": "autopid.SOC", "value": 40},
+        {"ts": (left + 600) * 1000, "param": "autopid.CHARGING", "value": 1},
+        {"ts": (left + 1200) * 1000, "param": "autopid.CHARGING", "value": 1},
+        {"ts": (left + 1200) * 1000, "param": "autopid.SOC", "value": 55},
+        {"ts": (left + 2400) * 1000, "param": "autopid.CHARGING", "value": 0},
+    ]
+    entry.runtime_data.api.async_get_logger_status = AsyncMock(return_value=None)
+    entry.runtime_data.api.async_get_clock_journal = AsyncMock(return_value=[])
+    entry.runtime_data.api.async_export_log_rows = _one_page(drive)
+
+    with patch(
+        "custom_components.wican.history.async_import_statistics",
+    ) as import_stats:
+        result = await async_sync_history(hass, entry)
+
+    assert result.errors == []
+    assert result.states["errors"] == []
+    assert result.states["sensors"] == 2
+    assert result.states["states_written"] == 5
+    found = await _states_of(hass, charging, dt_util.utc_from_timestamp(left - 60))
+    away = [
+        (round(state.last_updated.timestamp() - left), state.state)
+        for state in found
+        if left < state.last_updated.timestamp() < back
+    ]
+    assert away == [(60, "off"), (600, "on"), (2400, "off")]
+    # they read like the binary sensor's own states
+    assert all(
+        state.attributes["device_class"] == "battery_charging" for state in found
+    )
+    # no statistics for a binary sensor, whatever hours the log holds
+    assert all(
+        call.args[1]["statistic_id"] != charging
+        for call in import_stats.call_args_list
+    )
 
 
 async def test_a_run_over_its_cap_says_so(

@@ -10,6 +10,7 @@ MANUFACTURER = "MeatPi"
 
 # Configuration
 CONF_DEVICE_TYPE = "device_type"
+CONF_HAS_REPORTED_GPS = "has_reported_gps"
 CONF_POST_INTERVAL = "post_interval"
 DEFAULT_POST_INTERVAL = 15  # seconds
 MIN_POST_INTERVAL = 1
@@ -77,10 +78,41 @@ API_RTC_SYNC_PATH = "/api/rtc/sync"
 API_PROBE_TIMEOUT = 10  # seconds per probe request
 API_REQUEST_TIMEOUT = 35  # seconds; /api/rtc/sync may block up to ~32 s
 
+# The device's admin password (firmware 6.0.0-beta.16, GitHub issue #1106).
+# With it on, every request to the device needs the password or an app
+# token. Home Assistant never keeps the password: it exchanges it once for
+# an app token the device hands out (POST /api/auth/token), keeps that in
+# the config entry (CONF_TOKEN) and sends it with every request.
+API_AUTH_TOKEN_PATH = "/api/auth/token"  # noqa: S105  (a route, not a secret)
+AUTH_TOKEN_NAME_PREFIX = "Home Assistant"  # noqa: S105  (a label, not a secret)
+AUTH_TOKEN_MAX_LENGTH = 128  # the longest app token taken from a device
+AUTH_FIRMWARE_MIN = "6.0.0-beta.16"  # the first firmware with app tokens
+# One request while a device is added: does it ask for a password?
+AUTH_PREFLIGHT_TIMEOUT = 5  # seconds
+
+# The device's encrypted connection (firmware 6.0.0-beta.18). The device
+# answers on port 443 with a certificate it made itself: no authority signed
+# it, so Home Assistant keeps its SHA-256 from the first contact
+# (CONF_TLS_FINGERPRINT) and from then on speaks https to the device and
+# accepts that certificate only. GET /api/auth/state names the fingerprint
+# and needs no password. An entry without the key speaks plain http, as
+# every entry did before.
+API_AUTH_STATE_PATH = "/api/auth/state"
+CONF_TLS_FINGERPRINT = "tls_fingerprint"  # 64 hex digits
+DEVICE_HTTPS_PORT = 443
+TLS_FINGERPRINT_BYTES = 32  # a SHA-256
+TLS_STATE_TIMEOUT = 5  # seconds for one question about the certificate
+TLS_STATE_MAX_BYTES = 4096  # the answer is a few hundred bytes
+# The flow that asks the user about a device that shows another certificate:
+# Home Assistant's reauthentication flow, started with this member in its
+# data (helpers of device_tls.py, the config flow's certificate steps).
+REAUTH_CERTIFICATE = "certificate_changed"
+
 # Bounds on device API responses. A healthy device is far below these; a
 # glitching or hostile one must not be able to balloon memory or the
 # capability set.
 MAX_API_RESPONSE_BYTES = 262144  # 256 KiB
+MAX_API_ERROR_BODY_CHARS = 200  # of a refusal's answer, kept on the error
 MAX_API_COMPONENTS = 128
 MAX_API_COMPONENT_NAME_LENGTH = 64
 
@@ -207,6 +239,85 @@ SERVICE_SAVE_GPX = "save_gpx"
 ATTR_HOURS = "hours"
 DEFAULT_GPX_HOURS = 24
 MAX_GPX_HOURS = 24 * 30
+
+# Sleep requests (firmware 6.0.0-beta.17). Home Assistant keeps a device
+# awake, puts it to sleep, puts it to sleep with a wake time, and the device
+# says in its pushes what it is about to do (the status keys below) and
+# sends one last push when it goes to sleep.
+COMPONENT_SLEEP_MANAGER = "sleep_manager"
+API_SLEEP_PATH = "/api/sleep"
+API_SLEEP_KEEP_AWAKE_PATH = "/api/sleep/keep_awake"
+API_SLEEP_NOW_PATH = "/api/sleep/now"
+# GET /api/sleep carries this key on a firmware that takes the requests.
+SLEEP_REQUESTS_PROBE_KEY = "keep_awake_s"
+SLEEP_FIRMWARE_MIN = "6.0.0-beta.17"  # the first firmware with them
+# Who asks, as the device logs it and shows it on its own page.
+SLEEP_REQUEST_BY = "Home Assistant"
+# Keep awake is a lease on the device that ends by itself. Home Assistant
+# asks for a short one and renews it while the switch is on, so a Home
+# Assistant that goes away cannot keep a car awake for long.
+KEEP_AWAKE_LEASE_SECONDS = 900
+KEEP_AWAKE_RENEW_SECONDS = 300
+# A push shows that the device is reachable: a lease that could not be set
+# is tried again then, at most this often.
+KEEP_AWAKE_RETRY_SECONDS = 30
+KEEP_AWAKE_MAX_HOURS = 24 * 7  # the longest "keep awake for" of the action
+# The wake time of a sleep that is asked for, as the device takes it.
+WAKE_AFTER_MIN_SECONDS = 10
+WAKE_AFTER_MAX_SECONDS = 7 * 24 * 3600
+SERVICE_SLEEP = "sleep"
+SERVICE_KEEP_AWAKE = "keep_awake"
+ATTR_WAKE_AFTER = "wake_after"
+ATTR_DURATION = "duration"
+ATTR_POLL = "poll"  # keep_awake: the car stays polled meanwhile (on unless said)
+# The push's status keys about sleep.
+STATUS_SLEEP_STATE = "sleep_state"
+STATUS_SLEEP_CAUSE = "sleep_cause"
+STATUS_SLEEP_IN_S = "sleep_in_s"
+STATUS_KEEP_AWAKE_S = "keep_awake_s"
+STATUS_WAKE_AFTER_S = "wake_after_s"
+# The battery alerts and the short wake (firmware 6.0.0-beta.18): seven
+# more status keys. `short_wake` is in every push, like `sleep_state`; the
+# other six ride every full push (the first one of a start, the one after
+# a push that was not taken) and then the pushes in which they changed. An
+# older firmware sends none.
+STATUS_SHORT_WAKE = "short_wake"
+STATUS_BATTERY_LOW = "battery_low"
+STATUS_BATTERY_LOW_LAST_TIME = "battery_low_last_time"
+STATUS_BATTERY_LOW_LAST_V = "battery_low_last_v"
+STATUS_BATTERY_PROTECT = "battery_protect"
+STATUS_BATTERY_PROTECT_V = "battery_protect_v"
+STATUS_BATTERY_PROTECT_TIME = "battery_protect_time"
+DEVICE_SLEEP_STATE_SLEEPING = "sleeping"
+DEVICE_SLEEP_CAUSE_NONE = "none"
+# The Sleep state sensor's values.
+SLEEP_STATE_KEY = "sleep_state"
+SLEEP_STATE_AWAKE = "awake"
+SLEEP_STATE_COUNTDOWN = "countdown"
+SLEEP_STATE_ASLEEP = "asleep"
+SLEEP_STATES = (SLEEP_STATE_AWAKE, SLEEP_STATE_COUNTDOWN, SLEEP_STATE_ASLEEP)
+SLEEP_CAUSES = ("none", "delay", "critical", "request", "guard", "test")
+# Two estimates of the same moment taken from two pushes differ by the
+# pushes' own jitter: within this many seconds the first one is kept.
+SLEEP_TIME_JITTER_SECONDS = 5
+# Bounds on what a device may claim (a glitching one must not push a
+# timestamp years away into a sensor's attributes).
+SLEEP_MAX_SECONDS = 8 * 24 * 3600
+KEEP_AWAKE_KEY = "keep_awake"
+SLEEP_NOW_KEY = "sleep_now"
+# The battery alerts' entities (firmware 6.0.0-beta.18).
+BATTERY_LOW_KEY = "battery_low"
+BATTERY_LOW_TIME_KEY = "battery_low_time"
+BATTERY_PROTECT_KEY = "battery_protect"
+BATTERY_PROTECT_TIME_KEY = "battery_protect_time"
+# Bounds on the two records of the battery alerts (the last low-battery
+# warning, the battery protection's last time), as a device may claim
+# them: a reading no car battery gives is none, and neither is a time from
+# before any device clock was set (the firmware's own test of a set clock)
+# or one more than a day ahead.
+BATTERY_RECORD_MAX_VOLTS = 40.0
+BATTERY_RECORD_TIME_MIN = 1_700_000_000
+BATTERY_RECORD_TIME_AHEAD_SECONDS = 24 * 3600
 # Seconds between two catch-up runs of one entry that pushes trigger. It
 # was 300 until 2.0.0-beta2: a car home again within five minutes of the
 # last run (Home Assistant's start, a short trip, WiFi at the edge of its
@@ -309,6 +420,18 @@ MIN_DEVICE_STALE_SECONDS = 120
 # device or describe its live links follow the device either way.
 CONF_KEEP_LAST_VALUES = "keep_last_values"
 DEFAULT_KEEP_LAST_VALUES = False
+
+# Where the PID parameter definitions (params.json: each sensor's unit,
+# class and icon) and the device catalog come from. False: the newest ones
+# on GitHub, fetched at each setup and kept in .storage, over the copies this
+# release bundles. True: only the copies this release bundles, so a sensor's
+# unit or class changes only with an integration update the user installs:
+# a unit a newer params.json gives a sensor that had none suppresses its
+# long-term statistics until the user fixes them (the recorder's "units
+# changed" issue). The definitions are shared by every WiCAN entry, so any
+# entry with this on keeps them all on the release's.
+CONF_RELEASE_DEFINITIONS = "release_definitions"
+DEFAULT_RELEASE_DEFINITIONS = False
 
 # Key of the Last seen sensor. The coordinator reads that sensor's restored
 # state at startup, so both sides must agree on its unique id.

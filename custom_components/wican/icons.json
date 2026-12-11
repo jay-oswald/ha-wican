@@ -12,6 +12,17 @@
       },
       "uptime": {
         "default": "mdi:clock-outline"
+      },
+      "sleep_state": {
+        "default": "mdi:power-sleep",
+        "state": {
+          "awake": "mdi:eye-outline",
+          "countdown": "mdi:timer-sand",
+          "asleep": "mdi:power-sleep"
+        }
+      },
+      "last_seen": {
+        "default": "mdi:clock-outline"
       }
     },
     "binary_sensor": {
@@ -28,7 +39,26 @@
       },
       "refresh_definitions": {
         "default": "mdi:database-sync"
+      },
+      "sleep_now": {
+        "default": "mdi:power-sleep"
       }
+    },
+    "switch": {
+      "keep_awake": {
+        "default": "mdi:coffee-outline",
+        "state": {
+          "on": "mdi:coffee"
+        }
+      }
+    }
+  },
+  "services": {
+    "sleep": {
+      "service": "mdi:power-sleep"
+    },
+    "keep_awake": {
+      "service": "mdi:coffee"
     }
   }
 }

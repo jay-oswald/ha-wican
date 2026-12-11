@@ -7,7 +7,7 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import EntityCategory
+from homeassistant.const import EntityCategory, UnitOfTime
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -62,6 +62,10 @@ SENSOR_DESCRIPTIONS: tuple[MeatPiSensorEntityDescription, ...] = (
     MeatPiSensorEntityDescription(
         key="uptime",
         translation_key="uptime",
+        device_class=SensorDeviceClass.DURATION,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfTime.SECONDS,
+        suggested_display_precision=0,
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
 )

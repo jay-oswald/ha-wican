@@ -7,9 +7,12 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 
 from homeassistant.const import CONF_WEBHOOK_ID
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from pytest_homeassistant_custom_component.common import (
+    mock_restore_cache_with_extra_data,
+)
 
 from custom_components.wican.const import DOMAIN
 
@@ -1069,3 +1072,151 @@ async def test_changed_pid_config_persists_without_new_pid(
 
     entry = hass.config_entries.async_get_entry(mock_config_entry.entry_id)
     assert entry.data["config"]["coolant"]["unit"] == "°C"
+
+
+async def test_new_pid_seeded_on_first_webhook_without_refresh(
+    hass: HomeAssistant,
+    hass_client,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """A newly discovered PID gets its initial value and state_class on the first push."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    client = await hass_client()
+    webhook_id = mock_config_entry.data[CONF_WEBHOOK_ID]
+    resp = await client.post(
+        f"/api/webhook/{webhook_id}",
+        json={
+            "autopid_data": {"soc": 78.5, "gear": "D"},
+            "config": {
+                "soc": {"unit": "%", "class": "battery"},
+                "gear": {"unit": "none", "class": "none"},
+            },
+        },
+    )
+    assert resp.status in (200, 204)
+    await hass.async_block_till_done()
+
+    soc_state = hass.states.get("sensor.wican_device_soc")
+    assert soc_state is not None
+    assert soc_state.state == "78.5"
+    assert soc_state.attributes.get("state_class") == "measurement"
+
+    gear_state = hass.states.get("sensor.wican_device_gear")
+    assert gear_state is not None
+    assert gear_state.state == "D"
+    assert gear_state.attributes.get("state_class") is None
+
+
+async def test_restored_pid_keeps_restored_value_without_coordinator_data(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """A restored PID retains its stored value when coordinator.data has no autopid_data."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="WiCAN Device",
+        data={
+            **mock_config_entry.data,
+            "pid_keys": ["soc"],
+            "config": {"soc": {"unit": "%", "class": "battery"}},
+        },
+        options=mock_config_entry.options,
+        unique_id=mock_config_entry.unique_id,
+    )
+    mock_restore_cache_with_extra_data(
+        hass,
+        (
+            (
+                State("sensor.wican_device_soc", "72.0"),
+                {"native_value": 72.0, "native_unit_of_measurement": "%"},
+            ),
+        ),
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    soc_state = hass.states.get("sensor.wican_device_soc")
+    assert soc_state is not None
+    assert soc_state.state == "72.0"
+    assert soc_state.attributes.get("state_class") == "measurement"
+
+
+async def test_battery_class_reclassified_from_unit_in_sensor_config(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Device configs tagging voltage/current/Ah PIDs as 'battery' reclassify from unit."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    webhook_data = {
+        "autopid_data": {
+            "LV_V": 12.6,
+            "CUSTOM_CELL_V": 3.85,
+            "HV_CAPACITY": 98.5,
+            "SOC": 80,
+        },
+        "config": {
+            "LV_V": {"unit": "V", "class": "battery"},
+            "CUSTOM_CELL_V": {"unit": "V", "class": "battery"},
+            "HV_CAPACITY": {"unit": "Ah", "class": "battery"},
+            "SOC": {"unit": "%", "class": "battery"},
+        },
+    }
+
+    coordinator = mock_config_entry.runtime_data.coordinator
+    coordinator.handle_webhook_data(webhook_data)
+    async_dispatcher_send(hass, "wican", "test_webhook_id", webhook_data)
+    await hass.async_block_till_done()
+    await coordinator.async_request_refresh()
+    await hass.async_block_till_done()
+
+    lv_state = hass.states.get("sensor.wican_device_lv_v")
+    assert lv_state is not None
+    assert lv_state.attributes.get("device_class") == "voltage"
+
+    custom_state = hass.states.get("sensor.wican_device_custom_cell_v")
+    assert custom_state is not None
+    assert custom_state.attributes.get("device_class") == "voltage"
+
+    cap_state = hass.states.get("sensor.wican_device_hv_capacity")
+    assert cap_state is not None
+    assert cap_state.attributes.get("device_class") is None
+    assert cap_state.attributes.get("unit_of_measurement") == "Ah"
+
+    soc_state = hass.states.get("sensor.wican_device_soc")
+    assert soc_state is not None
+    assert soc_state.attributes.get("device_class") == "battery"
+
+
+@pytest.mark.parametrize(
+    ("pid_key", "config", "expected_precision"),
+    [
+        ("HV_V", {"unit": "V", "class": "voltage"}, 3),
+        # a cell: called battery by the profiles, a voltage by its unit
+        ("HV_C_V_001", {"unit": "V", "class": "battery"}, 3),
+        ("COOLANT_TMP", {"unit": "°C", "class": "temperature"}, 1),
+        ("RANGE", {"unit": "km", "class": "distance"}, 1),
+        ("HV_KWH_R", {"unit": "kWh", "class": "energy_storage"}, 2),
+        ("SOC", {"unit": "%", "class": "battery"}, 1),
+        ("SPEED", {"unit": "km/h", "class": "speed"}, 0),
+        ("BARO", {"unit": "kPa", "class": "pressure"}, 0),
+        ("ENGINE_RPM", {"unit": "rpm", "class": ""}, None),
+        ("RAW_CODE", {"unit": "none", "class": "none"}, None),
+    ],
+)
+def test_pid_suggested_display_precision(
+    pid_key: str,
+    config: dict[str, str],
+    expected_precision: int | None,
+) -> None:
+    """PID descriptions get sensible per-device-class display precision."""
+    from custom_components.wican.sensor import _build_pid_entity_description
+
+    desc = _build_pid_entity_description(pid_key, config)
+    assert desc.suggested_display_precision == expected_precision

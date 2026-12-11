@@ -18,6 +18,10 @@ Key building blocks:
 - `test_keep_last_values.py` — what entities show while the device is away:
   the keep-last-values option, the Connected sensor, and a device that went
   quiet across a Home Assistant restart.
+- `test_release_definitions.py`: the option to use only this release's
+  definitions: nothing fetched or applied from storage, the sensors set up
+  again as it changes, the catalog the bundled one, and the refresh
+  button refusing.
 - `test_unreachable_device.py`: a device that pushes but that Home
   Assistant cannot reach (asleep at start, on LTE). The repair issue closes
   with a push and the settings still arrive.
@@ -26,10 +30,53 @@ Key building blocks:
   be given is logged at info level, without the repair issue; so is the
   device of an entry an earlier release made (schema 1.3 and its
   migration). Going quiet and pushing again are logged once each at info
-  level.
+  level. A device that answers the registration with an HTTP error is an
+  error whatever it holds, with a repair issue that names the answer.
+- `test_sleep_requests.py`: the sleep requests of firmware 6.0.0-beta.17.
+  What the pushes say about sleep kept across pushes, the Sleep state
+  sensor (a device that says it goes to sleep is away at once, at info
+  level), the Keep awake switch and the `keep_awake` action (a short lease,
+  renewed, kept as an intent while the device is away), the Sleep now
+  button and the `sleep` action with the device's refusals, and none of it
+  on a firmware without the requests. The simulator serves the three
+  routes (`SimulatedDeviceApi.sleep_requests`).
+- `test_battery_alerts.py`: the battery alerts and the short wake of
+  firmware 6.0.0-beta.18. The seven status keys kept across pushes (only
+  what a push carries, nothing a glitching device claims, a time of 0 is
+  "never"), the record of the last low-battery warning (a warning that was
+  over before a push got through shows as a new time, and the 0 a device
+  sends after a power cut takes no known time away), a short wake that the
+  Sleep state sensor does not show as awake (`short_wake` is in every
+  push, and a push without it is no short wake), no history catch-up and
+  no capability probe retry at a push of a short wake (both wait for the
+  next normal wake), and the entities Battery low, Battery low last
+  warned, Battery protection and Battery protection last acted: there with
+  the keys, on the device's last word while it is asleep or out of reach
+  and across a restart of Home Assistant. The simulator sends such a push
+  whole (`MeatPiDeviceSimulator.alert_status`) or in `changed` mode
+  (`alert_change`).
 - `test_push_reply.py`: settings in the push reply. The revision, when a
   body is sent, the five-minute repeat, a pinned device, the revision in a
   registration, quiet registrations after a push, diagnostics.
+- `test_device_auth.py`: a device with its admin password on (firmware
+  6.0.0-beta.16, GitHub issue #1106). The simulator's password mode
+  (`SimulatedDeviceApi.password`, its app tokens and `auth_seen`, the
+  Authorization header of every request): a 401 is not legacy firmware, the
+  reauthentication flow, the password exchanged for an app token and never
+  stored, the token on every request to the device and on none to GitHub, a
+  refused token, the removal.
+- `test_device_tls.py`: a device with its encrypted connection (firmware
+  6.0.0-beta.18). The simulator's port 443 (`SimulatedDeviceApi.enable_https`,
+  `certificate`, `https_running`, `plain_http`, `factory_reset`; a request to
+  the https address is judged by its `ssl` argument as a real connection is,
+  `tls_seen`, `tls_refused` and `redirected` keep what was served, turned away
+  and sent on): the certificate kept at the first contact, every request over
+  https to that certificate only, no secret in clear from then on, a redirect
+  that is learned and never followed, another certificate and "https switched
+  off" asking the user (the `certificate` steps) instead of reading as legacy
+  firmware or as an unreachable device, the config flow keeping the
+  certificate before the password step. A simulated device without a
+  certificate is a firmware before that: its port 443 refuses the connection.
 - `test_device_simulation.py` / `test_device_chaos.py` /
   `test_hardening.py` — the hardened-telemetry and failure-injection
   suites.

@@ -1,8 +1,12 @@
 rules:
   # Bronze
   action-setup:
-    status: exempt
-    comment: Integration does not register any service actions.
+    status: done
+    comment: >
+      The actions (save_gpx, sleep, keep_awake) are registered in
+      async_setup, so they exist with or without a loaded entry
+      (test_sleep_requests.py). Until the sleep actions came this row read
+      "exempt, no service actions", which save_gpx had made untrue.
   appropriate-polling:
     status: exempt
     comment: >
@@ -27,8 +31,11 @@ rules:
     status: done
     comment: No external requirements; only the internal webhook dependency.
   docs-actions:
-    status: exempt
-    comment: No service actions.
+    status: done
+    comment: >
+      README: wican.save_gpx under "The GPS track (GPX)", wican.sleep and
+      wican.keep_awake under "Sleep: keep the device awake, put it to
+      sleep", each with its fields and what the device may refuse.
   docs-conditions:
     status: exempt
     comment: No conditions.
@@ -58,7 +65,10 @@ rules:
     status: exempt
     comment: >
       Device pushes to Home Assistant; there is no device connection to
-      validate at config time.
+      validate at config time. The requests a flow makes ask which
+      certificate the device shows (firmware 6.0.0-beta.18) and whether it
+      wants its admin password; a device that does not answer (asleep,
+      away) is added all the same.
   test-before-setup:
     status: exempt
     comment: >
@@ -76,16 +86,20 @@ rules:
     status: done
     comment: >
       Button presses (restart, sync time) raise translated HomeAssistantError
-      on API failure or when the control API is unavailable.
+      on API failure or when the control API is unavailable. The sleep and
+      keep_awake actions, the Sleep now button and the Keep awake switch do
+      the same, and each refusal of the device has its own message (a wake
+      time is needed, firmware is being written, the firmware has no sleep
+      requests, the admin password is asked for).
   config-entry-unloading:
     status: done
     comment: async_unload_entry unregisters webhook and unloads platforms.
   docs-configuration-parameters:
     status: done
     comment: >
-      README documents the Post Interval, history-backfill and
-      keep-last-values options (defaults, ranges, effects) plus a dedicated
-      history-backfill section.
+      README documents the Post Interval, history-backfill,
+      keep-last-values and release-definitions options (defaults, ranges,
+      effects) plus a dedicated history-backfill section.
   docs-installation-parameters:
     status: done
     comment: README documents the manual setup inputs (mdns, host).
@@ -99,7 +113,11 @@ rules:
       (opt-in, default off) lets the reading entities (status and PID sensors,
       location) hold their last value instead; link and control entities still
       go unavailable, and the always-available Connected and Last seen sensors
-      report the absence.
+      report the absence. The battery alerts of firmware 6.0.0-beta.18
+      (Battery low, Battery low last warned, Battery protection, Battery
+      protection last acted) stay available on what the device last
+      reported, like the Sleep state sensor: a sleeping device wakes for
+      seconds to report them and sleeps again (test_battery_alerts.py).
   integration-owner:
     status: done
   log-when-unavailable:
@@ -108,15 +126,30 @@ rules:
       The coordinator logs the stale transition (the device stopped
       pushing: usually a parked car whose adapter is asleep) and the
       recovery once each, at info level. The base class's error line for
-      the stale transition is switched off (test_sleeping_device.py).
+      the stale transition is switched off (test_sleeping_device.py). A
+      device that says itself that it goes to sleep (its last push,
+      firmware 6.0.0-beta.17) is unavailable from that push on and logged
+      once at info level then, with the cause and the wake time
+      (test_sleep_requests.py).
   parallel-updates:
     status: done
     comment: >
       Set on sensor, binary_sensor, button, device_tracker, and update
       platforms.
   reauthentication-flow:
-    status: exempt
-    comment: Device has no authentication.
+    status: done
+    comment: >
+      Firmware V6 has an optional admin password. A 401 from the device
+      (probe, command, webhook registration, firmware upload, history
+      catch-up) starts the reauthentication flow; the password is exchanged
+      once for an app token (POST /api/auth/token, firmware 6.0.0-beta.16),
+      the token is stored and the password is not (test_device_auth.py).
+      The same flow asks about the device's certificate: firmware
+      6.0.0-beta.18 serves https, the integration keeps the certificate's
+      SHA-256 at the first contact and accepts no other, and a device that
+      shows another one, or says its https is off, gets nothing until the
+      user has confirmed (the steps certificate and certificate_off,
+      test_device_tls.py).
   test-coverage:
     status: done
     comment: >
@@ -165,7 +198,14 @@ rules:
     status: exempt
     comment: >
       One device per config entry; no post-setup device enumeration. Dynamic
-      PID entities are added at runtime within the single device.
+      PID entities are added at runtime within the single device: a sensor
+      for a value, a binary sensor for a value the definitions mark as
+      on/off. The sensor an earlier release made for an on/off value is
+      removed when its binary sensor is made, and so is the binary sensor
+      of a value that is a number again (test_binary_sensor.py). So is the
+      Location tracker of a device without GPS (WiCAN OBD, WiCAN USB), should
+      it ever report a position; the tracker an earlier release made for
+      such a device is removed at setup (test_device_tracker.py).
   entity-category:
     status: done
   entity-device-class:
@@ -176,8 +216,10 @@ rules:
   entity-translations:
     status: done
     comment: >
-      All static entities (sensor, binary_sensor, button, device_tracker,
-      update) use translation_key with translated names. Dynamic PID sensors are named
+      All static entities (sensor, binary_sensor, button, switch,
+      device_tracker, update) use translation_key with translated names; the
+      Sleep state sensor's states and attributes are translated too.
+      Dynamic PID sensors and binary sensors are named
       from device-provided OBD-II keys that are unknown ahead of time and
       therefore cannot be pre-translated (documented limitation).
   exception-translations:
@@ -187,15 +229,18 @@ rules:
       translation_domain + translation_key with matching entries under
       exceptions (device_mismatch, firmware download/upload/version,
       update_in_progress, device_unreachable, api_not_available,
-      api_command_failed, definitions_refresh_failed). Config-flow abort
+      api_command_failed, definitions_refresh_failed,
+      definitions_follow_release). Config-flow abort
       reasons (no_url_available, no_host, not_wican) are translated under
       config.abort.
   icon-translations:
     status: done
     comment: >
-      Static sensor/binary_sensor/button entities use icons.json (the restart
-      button and the Connected sensor inherit their device-class icons).
-      Dynamic PID sensors use runtime
+      Static sensor/binary_sensor/button/switch entities use icons.json (the
+      restart button, the Connected sensor and the battery alerts of
+      firmware 6.0.0-beta.18 inherit their device-class icons), and so do
+      the sleep and keep_awake actions.
+      Dynamic PID sensors and binary sensors use runtime
       device_class-derived icons (keys unknown ahead of time); device_tracker
       uses a single fixed icon.
   reconfiguration-flow:
@@ -210,6 +255,10 @@ rules:
       Assistant starts holds them: that is logged at info level only); it
       is cleared on the next successful registration, on the next push or
       on unload.
+      A device that answers the registration with an HTTP error is there
+      and refuses: that raises the issue whatever the device holds, with a
+      text of its own (webhook_registration_refused) that names the status
+      and the address that answered (test_sleeping_device.py).
       A second one (https_only_server) says that a device without TLS
       (WiCAN OBD, WiCAN USB) cannot push to a Home Assistant whose own web
       server has SSL on; it clears once a plain-http address exists again
@@ -218,7 +267,13 @@ rules:
     status: exempt
     comment: >
       One device per config entry, removed with the entry; no multi-device
-      enumeration to prune.
+      enumeration to prune. An entry added by hand has a placeholder device
+      until its adapter says its id. The placeholder takes the id in place,
+      at that push or, for an entry of an earlier release, at the next
+      setup. The empty placeholder an earlier release left beside the
+      device's own entry is removed at setup, and the area, the name and
+      the labels the user gave it are kept (test_init.py,
+      test_remove_device.py).
 
   # Platinum
   async-dependency:

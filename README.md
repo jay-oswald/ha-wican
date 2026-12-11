@@ -50,15 +50,23 @@ WiCAN adapter with the following entities:
 | Platform | Entity | Description |
 |---|---|---|
 | `sensor` | Battery Voltage | Vehicle battery voltage reported by the device. |
-| `sensor` | WiFi Mode, VPN Status, Uptime | Diagnostic sensors about the device itself. |
-| `sensor` | Dynamic PID sensors | One sensor per OBD-II PID configured on the device (e.g. speed, coolant temperature, state of charge). Created automatically as data arrives. High-volume per-cell battery voltages are created **disabled by default**. |
+| `sensor` | WiFi Mode, VPN Status, Uptime | Diagnostic sensors about the device itself. Uptime is a duration in seconds: choose hours or days in the entity's settings. Earlier versions showed the device's text (`01:23:45`), so an automation or a template that read that text has to compare seconds now. |
+| `sensor` | Dynamic PID sensors | One sensor per OBD-II PID configured on the device (e.g. speed, coolant temperature, state of charge). Created automatically as data arrives. High-volume per-cell battery voltages are created **disabled by default**. A value that only counts up (`ODOMETER`, `KWH_CHARGED`, `KWH_DISCHARGED`, `HV_AH_CHARGED`, `HV_AH_DISCHARGED`, `DIST_SINCE_FULL_CHARGE`) is a total, so the energy charged can be added to the Energy dashboard; every other number is a measurement. |
+| `binary_sensor` | Dynamic on/off PID sensors | One binary sensor per value of the car that is on or off (`CHARGING`, `CHARGING_DC`, `CHARGER_CONNECTED`, `AC_PLUG`, `HV_RELAY`, `IGNITION`, `PARK_BRAKE`, `READY`). Created automatically as data arrives. Earlier versions showed these as sensors with `0` or `1`: that sensor is removed when the binary sensor is made, so an automation, a template or a dashboard card that used `sensor.<device>_charging` has to use `binary_sensor.<device>_charging` and `on` / `off`. |
 | `binary_sensor` | ECU Online | Whether the vehicle ECU is currently responding. |
 | `binary_sensor` | Bluetooth Enabled | Diagnostic BLE status. |
 | `binary_sensor` | Connected | Whether the device is currently sending data. Always available: it turns off when the device goes quiet (asleep, out of Wi-Fi range) and back on with the next push. |
 | `sensor` | Last seen | When the device last sent data. Always available, so you can tell how old the other readings are. |
-| `device_tracker` | Location | GPS location of the device/vehicle, where GPS data is available. |
+| `device_tracker` | Location | GPS location of the device/vehicle. Created for a device with GPS (WiCAN PRO, ESPNetlink). A device without GPS (WiCAN OBD-II, WiCAN USB) gets it only if it ever reports a position; the Location entity an earlier version made for such a device, which never had a position, is removed. |
 | `update` | Firmware | Shows available WiCAN firmware from GitHub and installs it over the air. |
 | `button` | Restart, Sync time | Control buttons backed by the device HTTP API. Created automatically on firmware V6+ devices (Sync time requires the RTC component); not shown on older firmware. |
+| `sensor` | Sleep state | Awake, Going to sleep or Asleep, as the device says it in its pushes; the attributes name the cause and the times. Firmware 6.0.0-beta.17 or later, see [Sleep](#sleep-keep-the-device-awake-put-it-to-sleep). |
+| `switch` | Keep awake | On: the device is not put to sleep by its sleep delay. Firmware 6.0.0-beta.17 or later. |
+| `button` | Sleep now | Puts the device to sleep. Firmware 6.0.0-beta.17 or later. |
+| `binary_sensor` | Battery low | On while the device's low-battery warning stands: the battery was under the level set on the device for a minute and has not been 0.3 V above it since. Firmware 6.0.0-beta.18 or later, see [The battery alerts](#the-battery-alerts). |
+| `binary_sensor` | Battery protection | On once the device's battery protection has acted (the battery under 11.9 V for 5 minutes: the device goes to sleep whatever its settings say), until the battery is back at the wake-up voltage. The `voltage` attribute is the reading of the last time. Firmware 6.0.0-beta.18 or later. |
+| `sensor` | Battery protection last acted | When the battery protection last acted (diagnostic). Firmware 6.0.0-beta.18 or later. |
+| `sensor` | Battery low last warned | When the device last gave its low-battery warning (diagnostic), with the reading at it as the `voltage` attribute. It also shows a warning that was over before Home Assistant heard of it. Firmware 6.0.0-beta.18 or later. |
 | `button` | Refresh integration definitions | On every device: downloads the latest PID parameter definitions and device catalog from GitHub, then reloads the integration to apply them. Use it when a newly added parameter should show up immediately. It refreshes downloaded definition data only — it does not communicate with the device. |
 
 Dynamic PID sensors are named from the raw OBD-II keys provided by the device,
@@ -86,7 +94,10 @@ with the next push. A device that holds its settings and sleeps through Home
 Assistant's start is logged at info level only: it pushes when it wakes. So is
 a device an earlier version of this integration registered, asleep at the first
 start after the upgrade: it holds that version's settings, pushes as it did
-before, and is given this version's when it next pushes.
+before, and is given this version's when it next pushes. A device that
+answers the registration with an HTTP error is neither asleep nor away: that is
+an error whatever settings the device holds, with a repair issue that names the
+status and the address that answered.
 
 If you would rather keep seeing the last readings while the device is away, turn
 on **Keep the last values while the device is offline** for that device (see
@@ -100,6 +111,7 @@ on **Keep the last values while the device is offline** for that device (see
 | Restart, Sync time | Unavailable | Unavailable |
 | Connected | Off | Off |
 | Last seen | Time of the last push | Time of the last push |
+| Battery low, Battery low last warned, Battery protection, Battery protection last acted | As the device last reported | As the device last reported |
 
 The same applies after a restart of Home Assistant: a device that went quiet
 before or during the restart starts out as away, not as freshly connected.
@@ -190,6 +202,7 @@ After setup, use the integration's **Configure** button:
 | **Show the recorded drive on the History page too** | on | on/off | On: the values the device recorded while it was away are also written as states of that time, so the History page and each sensor's graph show the drive (see [Store and forward](#store-and-forward-history-catch-up-for-offline-drives)). It works on the Home Assistant versions it was tested with and switches itself off on others; the statistics are imported either way. Off: statistics only. |
 | **History detail: seconds between two points of one sensor** | 1 s | 0 to 3600 s | How dense the recorded drive is drawn on the History page: a sensor gets a point when its value changed, and not sooner than this many seconds after its last point. 0 = every change the device recorded. A smaller number costs database space and load time, a larger one can skip a short peak (see [History detail](#history-detail-how-dense-the-drive-is-drawn)). The statistics are not affected. |
 | **Keep the last values while the device is offline** | off | on/off | Off: the sensors and the location show as unavailable once the device stops sending data. On: they keep their last received value, and the Connected and Last seen sensors tell how current it is (see [How data updates work](#how-data-updates-work)). Set per device; takes effect immediately and nothing is sent to the device, so it can be changed while the car is asleep. |
+| **Use only this release's definitions** | off | on/off | Off: the PID parameter definitions (each sensor's unit, class and icon) and the device catalog are downloaded from GitHub at each setup and used over the copies this release bundles, so a parameter merged upstream shows up without an integration update. On: only the copies this release bundles, so a sensor's unit or class changes only when you update the integration. A unit a newer download gives a sensor that had none makes Home Assistant suppress that sensor's long-term statistics until they are fixed in Developer tools > Statistics. The definitions are shared, so one device with this on keeps every device on this release's; changing it sets the devices up again, and **Refresh integration definitions** does nothing while it is on. |
 
 You can also change the device address later with the **Reconfigure** option
 without deleting and re-adding the integration.
@@ -222,6 +235,81 @@ Assistant answers over HTTPS only, so every webhook URL is an https one:
   (for example the NGINX Home Assistant SSL proxy add-on). Otherwise a repair
   issue tells you that the device cannot deliver its data.
 
+### A device with an admin password
+Firmware V6 has an optional admin password (set in the device's web
+interface). With it on, the device refuses every request without it: the
+webhook registration, the control buttons, the history catch-up, the GPS
+track and a firmware update from Home Assistant. The data the device sends
+by itself still arrives.
+
+Home Assistant asks for that password once and does not store it:
+
+- When a device is added, Home Assistant asks it whether it wants a password
+  and shows a **Device password** step when it does.
+- When a device that is already set up starts to ask (the password was switched
+  on or changed, or Home Assistant's key was revoked on the device), the
+  integration asks to re-authenticate under *Settings > Devices & services*.
+  Open that prompt and enter the password.
+
+The password is sent to the device once, in exchange for an **app token**: a
+key the device makes for this Home Assistant (named `Home Assistant` plus the
+start of this installation's id). Home Assistant keeps the token and sends it
+with every request to the device, and to the device only. A token can be
+revoked on the device, and changing the admin password revokes all tokens:
+Home Assistant then asks for the password again. Removing the device
+from Home Assistant gives the token back when the device can be reached.
+
+This needs firmware **6.0.0-beta.16** or later. An older V6 firmware has the
+password but no app tokens: update it from its web interface, or switch the
+password off. From firmware **6.0.0-beta.18** the password and the token
+travel encrypted, see
+[The encrypted connection to the device](#the-encrypted-connection-to-the-device).
+With an older firmware the link between Home Assistant and the device is plain
+http on the local network, as the device's own web interface is.
+
+### The encrypted connection to the device
+Firmware **6.0.0-beta.18** and later serves the device's web interface and its
+API over HTTPS as well (port 443), with a certificate the device makes itself.
+Home Assistant uses it without any setting:
+
+- At the first contact with such a device Home Assistant reads the fingerprint
+  (SHA-256) of the device's certificate and keeps it. From then on it speaks
+  HTTPS to the device and accepts that one certificate only. The admin
+  password of the password step, the app token, every command and a firmware
+  file then travel encrypted.
+- A device that is added from now on is asked for its certificate before it is
+  asked for its password. A device that is already set up gets its certificate
+  kept at the next contact after its firmware update: nothing has to be done.
+- A device set to send plain http on to HTTPS (*All Settings > Web server >
+  Plain http from the home network: Redirected*) keeps working. Set it only
+  after this version of the integration is installed: an older one speaks
+  plain http only.
+
+This is the link from Home Assistant to the device. The data the device sends
+goes to Home Assistant's own address, see
+[Webhook URL behavior](#webhook-url-behavior).
+
+**When the device shows another certificate.** A factory reset of the device
+makes a new certificate. So does somebody who sits between Home Assistant and
+the device. Home Assistant cannot tell the two apart, so it stops using the
+device's API (the data the device sends still arrives) and asks under
+*Settings > Devices & services*. The prompt shows the fingerprint Home
+Assistant kept and the one the device shows now. Compare the new one with the
+device's own page (*All Settings > Web server > Certificate fingerprint*),
+opened from a network you trust, and submit only when the two are the same.
+
+**When HTTPS is switched off on the device.** Home Assistant never goes back
+to plain http by itself. It asks, and on your confirmation it speaks to the
+device in clear again (the app token then travels unencrypted). Switching
+HTTPS back on closes the prompt by itself.
+
+What this does not protect against: the very first contact trusts whoever
+answers at the device's address. The fingerprint Home Assistant kept is in the
+device's diagnostics (`tls`), to compare with the device's page at any time.
+
+A device taken back to a firmware before 6.0.0-beta.18 has no HTTPS and no way
+to say so: remove it from Home Assistant and add it again.
+
 ## Store and forward (history catch-up for offline drives)
 
 A vehicle spends most of its life away from your WiFi. With **Store and
@@ -249,7 +337,13 @@ What to expect:
 - **Statistics** appear at **hourly resolution** (mean/min/max per hour).
   This matches Home Assistant's permanent history layer: even
   live-recorded data is reduced to hourly statistics after the recorder
-  retention window (default 10 days).
+  retention window (default 10 days). An on/off value (a binary sensor)
+  has no statistics: its states of the drive are written, as `on` and
+  `off`. A sensor that is a total (the
+  odometer, the energy charged) has a sum in place of a mean: its hours
+  of the drive are not filled in, and the sum goes on from the first
+  value the device sends when it is back. Its states are written as
+  those of every other sensor.
 - **History** shows the drive as soon as the car is home: a point whenever
   a value changed, at most one a second per sensor unless the
   option **History detail** says otherwise (0 = every change, see
@@ -305,7 +399,10 @@ What to expect:
   log is reported in the diagnostics and imports nothing), an SD card, and
   a valid device clock (SNTP or the RTC).
 
-The sync runs automatically when the device reconnects after a gap and
+The sync runs automatically when the device reconnects after a gap (not in
+a wake of a few seconds in which it only sends something, such as a battery
+alert: the catch-up then waits for the next normal wake, see
+[The battery alerts](#the-battery-alerts)) and
 shortly after Home Assistant starts; the **Catch up history** button on
 the device page runs it on request; both can be turned off per device in
 the integration options. The diagnostics download carries the last run
@@ -422,6 +519,163 @@ device as a GPX 1.1 track (`GET /api/logger/gpx`) and saves it under
 the service response carries the path, the URL and the point count. The
 device's Logger page offers the same download.
 
+## Sleep: keep the device awake, put it to sleep
+
+A WiCAN goes to sleep by itself a few minutes after the engine stops (the
+battery voltage drops under its sleep voltage) and wakes when the engine
+starts. With firmware **6.0.0-beta.17** or later Home Assistant can take
+part in that. The entities below appear by themselves on such a device and
+not on older firmware.
+
+**Sleep state** (sensor): `Awake`, `Going to sleep` or `Asleep`. The device
+says in every push what it is about to do, and sends one last push at the
+moment it goes to sleep, so `Asleep` and the Connected sensor turning off
+come at once instead of after minutes of silence. Attributes: `cause` (the
+battery under the sleep voltage, the battery critically low, asked for),
+`sleeps_at`, `wakes_at` (for a sleep with a wake time) and
+`kept_awake_until`. A device that goes quiet without saying so (out of
+Wi-Fi range, a power cut) shows as unknown, not as asleep. A device that is
+up for a few seconds only to send something (a battery alert, see
+[The battery alerts](#the-battery-alerts); firmware 6.0.0-beta.18) stays
+`Asleep`: an automation that waits for `Awake` does not run for it.
+
+**Keep awake** (switch): while it is on, the device's sleep delay does not
+put it to sleep. A critically low battery still does (under 11.9 V for 5
+minutes): the switch cannot flatten the car's battery. Home Assistant asks
+the device for 15 minutes at a time and renews that every 5 minutes, so a
+Home Assistant that is shut down or loses the device lets it sleep again
+within 15 minutes. The switch says what you want, not what the device does
+at this moment: it stays on while the device is asleep or out of reach, and
+the device is kept awake from its next push on. It does not wake a
+sleeping device.
+
+The car stays polled while the device is kept awake. Left to itself the
+device stops asking the car for values while the battery is under its sleep
+voltage (the AutoPID setting "Pause at the sleep voltage"), so that a parked
+car's control units are not kept awake. A keep-awake lifts that for as long
+as it runs: a device that is kept awake for its values, while the car
+charges, would otherwise stay awake and bring none. A fixed "Pause below"
+voltage typed into the device's settings still applies. To keep the device
+awake without polling the car (for a download, a look at its page) use the
+action below with `poll: false`. The switch's `polling` attribute says which
+it is.
+
+**Sleep now** (button): the device goes to sleep a few seconds later,
+whatever its own sleep setting says, and wakes when the battery voltage
+rises above its wake-up voltage (the engine starts). While the engine runs
+or a charger is connected that voltage is there already and nothing would
+wake the device, so it refuses and the message says to use the action with
+a wake time.
+
+Two actions do the same with a time:
+
+| Action | Fields | What it does |
+|---|---|---|
+| `wican.sleep` | `device_id`, `wake_after` (optional, 10 seconds to 7 days) | Puts the device to sleep. With `wake_after` it wakes by itself after that time, or earlier when the battery voltage rises above the wake-up voltage. A sleep asked for while that voltage is already there wakes on the voltage only after the battery has dropped and risen again. A keep-awake ends with it. |
+| `wican.keep_awake` | `device_id`, `duration` (up to 7 days), `poll` (optional, on by default) | Keeps the device awake for that time: the Keep awake switch is on until then. Switch it off to end it early. With `poll: false` the car is not polled under the sleep voltage meanwhile. |
+
+The device refuses a sleep without a wake time while its battery is not
+under the wake-up voltage, and any sleep while firmware is being written;
+the error names the reason.
+
+```yaml
+automation:
+  - alias: "Keep the WiCAN awake while the car charges"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.charger_connected
+        to: "on"
+    actions:
+      - action: switch.turn_on
+        target:
+          entity_id: switch.wican_keep_awake
+
+  - alias: "Let the WiCAN sleep again when charging ends"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.charger_connected
+        to: "off"
+    actions:
+      - action: switch.turn_off
+        target:
+          entity_id: switch.wican_keep_awake
+
+  - alias: "Let it sleep for half an hour between two looks at the battery"
+    triggers:
+      - trigger: state
+        entity_id: sensor.wican_sleep_state
+        to: "countdown"
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.charger_connected
+        state: "on"
+    actions:
+      - action: wican.sleep
+        data:
+          device_id: <the WiCAN device>
+          wake_after:
+            minutes: 30
+```
+
+### The battery alerts
+
+With firmware **6.0.0-beta.18** or later the device says in its pushes how
+the car's battery stands. A sleeping device wakes for a few seconds to say
+so when that changes, if its low-battery warning is switched on (Power
+Saving, "Warn me when the battery is low"), and sleeps again. Four
+entities show it. They appear by themselves on such a device and not on
+older firmware, and they keep what the device last reported while it is
+asleep or out of reach and across a restart of Home Assistant, instead of
+going unavailable.
+
+**Battery low** (binary sensor): on while the device's low-battery warning
+stands. The battery was under the level set on the device for a minute and
+has not been 0.3 V above it since. Off while the warning is switched off on
+the device.
+
+**Battery low last warned** (sensor, diagnostic): the time of the device's
+last low-battery warning, with the reading at it as the `voltage`
+attribute. It is there for the warning that Home Assistant hears of too
+late. The battery falls under the level at night while the car is out of
+Wi-Fi range, and by the time you start the car in the morning and the
+device reaches Home Assistant again, the battery is back: **Battery low**
+never turns on, but this sensor shows a new time. An automation that
+triggers on a change of this sensor hears of every warning, a late one
+included. The device keeps this record while it has power: after a power
+cut it has none, and the sensor keeps the last time it knew.
+
+**Battery protection** (binary sensor): on once the device's battery
+protection has acted. The battery was under 11.9 V for 5 minutes and the
+device went to sleep whatever its settings say, a keep-awake included. It
+turns off when the battery is back at the device's wake-up voltage. The
+`voltage` attribute is the reading of the last time the protection acted.
+
+**Battery protection last acted** (sensor, diagnostic): the time of that
+last time. It and the `voltage` attribute stay after the battery is back,
+as the record of it. Unknown when the protection never acted, or acted
+while the device's clock was not set.
+
+The wake that brings an alert lasts seconds (45 at most) and is not the car
+coming back. The car is not polled in it, so the PID sensors bring nothing
+new, and **Sleep state** stays `Asleep`. The **Connected** sensor does turn
+on for those seconds: the device is sending data. Home Assistant does not
+start a history catch-up in such a wake (the device would be asleep again
+before the download is through): it runs at the next normal wake.
+
+```yaml
+automation:
+  - alias: "WiCAN reports a low battery"
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.wican_battery_low
+        to: "on"
+    actions:
+      - action: notify.mobile_app_your_phone
+        data:
+          title: "Vehicle battery low"
+          message: "The WiCAN's low-battery warning is on."
+```
+
 ## Use cases
 
 - **Battery health monitoring** — track resting battery voltage and get alerted
@@ -478,10 +732,16 @@ automation:
   cannot be changed from Home Assistant alone. A unit the device spells its own
   way is shown in Home Assistant's spelling (`degC` as `°C`, `volts` as `V`,
   `grams/sec` as `g/s`). A device class that Home Assistant does not accept
-  with the PID's unit is left out and the unit is kept.
+  with the PID's unit is left out and the unit is kept. A value that the car's
+  profile calls `battery` and that has a unit of its own (a cell voltage in
+  `V`, a current in `A`) gets the class of that unit: only a percentage is a
+  battery level in Home Assistant.
 - **PID values keep three decimals.** The device computes a value from the
   bytes of the car's answer; `25.0980392156863` is shown as `25.098`. The
-  position of a GPS fix keeps every digit.
+  position of a GPS fix keeps every digit. On the page a sensor with a class
+  is shown with the decimals that fit it (a temperature one, a speed none, a
+  voltage three); the entity's settings change that, and the state itself
+  keeps its three decimals.
 - **One device per config entry.** Each WiCAN adapter is added separately.
 - **Webhook reachability is required.** The device must be able to reach Home
   Assistant's webhook URL; if it cannot, entities will not update and a repair
@@ -522,6 +782,10 @@ is a name the certificate does not carry; the device log then shows
 1. Confirm Home Assistant can reach the device on the local network.
 2. Ensure the device is awake and not mid-update.
 3. Retry from the Firmware update entity; check the logs for the specific error.
+4. "The device asks for its admin password": see
+   [A device with an admin password](#a-device-with-an-admin-password).
+5. "The device does not show the certificate Home Assistant kept for it": see
+   [The encrypted connection to the device](#the-encrypted-connection-to-the-device).
 
 ### Entities are not updated after changing the car configuration on the device
 The integration creates entities from the device's PID configuration. After

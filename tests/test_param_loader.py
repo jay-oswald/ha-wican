@@ -612,7 +612,7 @@ class TestParamsManagerSync:
         ):
             assert await pl.async_update_params_from_github(hass) is True
 
-        assert pl._PARAMS == new_params
+        assert pl._PARAMS == {**pl._BUNDLED_PARAMS, **new_params}
         stored = await pl._get_manager(hass)._store.async_load()
         assert stored["params"] == new_params
         assert stored["etag"] == "e1"
@@ -664,7 +664,54 @@ class TestParamsManagerSync:
         ):
             assert await pl.async_update_params_from_github(hass) is False
 
-        assert pl._PARAMS == stored_params
+        assert pl._PARAMS == {**pl._BUNDLED_PARAMS, **stored_params}
+
+    @pytest.mark.asyncio
+    async def test_bundled_only_params_survive_stored_and_remote_overlay(
+        self, hass,
+    ) -> None:
+        """Bundled-only entries survive older .storage and remote sync; remote wins conflicts."""
+        from unittest.mock import AsyncMock, patch
+
+        from custom_components.wican import param_loader as pl
+
+        bundled_custom = {
+            "LOCAL_ONLY": {"description": "Bundled custom", "settings": {"unit": "V"}},
+            "SOC": {"description": "Bundled SOC", "settings": {"unit": "%"}},
+        }
+        stored_old = {"STORED_OLD": {"description": "Old cache", "settings": {"unit": "A"}}}
+        remote_new = {
+            "SOC": {"description": "Upstream SOC", "settings": {"unit": "%"}},
+            "REMOTE_NEW": {"description": "New remote", "settings": {"unit": "W"}},
+        }
+        await pl._get_manager(hass)._store.async_save(
+            {"params": stored_old, "etag": "e0", "fetched_at": 0},
+        )
+        with patch.dict(pl._BUNDLED_PARAMS, bundled_custom, clear=True):
+            with patch.object(
+                pl, "async_fetch_params_from_github",
+                AsyncMock(return_value=self._fetch_result(ok=False)),
+            ):
+                assert await pl.async_update_params_from_github(hass) is False
+            # Older .storage cache applied without erasing newly bundled LOCAL_ONLY.
+            assert pl._PARAMS["LOCAL_ONLY"]["description"] == "Bundled custom"
+            assert pl._PARAMS["STORED_OLD"]["description"] == "Old cache"
+
+            with patch.object(
+                pl, "async_fetch_params_from_github",
+                AsyncMock(
+                    return_value=self._fetch_result(ok=True, data=remote_new, etag="e2"),
+                ),
+            ):
+                assert await pl.async_force_params_refresh(hass) is True
+            # Remote wins on SOC, bundled LOCAL_ONLY still survives, stale STORED_OLD dropped.
+            assert pl._PARAMS["SOC"]["description"] == "Upstream SOC"
+            assert pl._PARAMS["LOCAL_ONLY"]["description"] == "Bundled custom"
+            assert pl._PARAMS["REMOTE_NEW"]["description"] == "New remote"
+            assert "STORED_OLD" not in pl._PARAMS
+            # .storage persists only the fetched remote payload, not bundled entries.
+            stored = await pl._get_manager(hass)._store.async_load()
+            assert stored["params"] == remote_new
 
     @pytest.mark.asyncio
     async def test_force_refresh_reports_failure(self, hass) -> None:
@@ -773,3 +820,65 @@ class TestStoredEtagTrust:
 
         assert fetch.call_args.kwargs.get("etag") == 'W/"fresh"'
         assert pl._PARAMS["GOOD"]["description"] == "ok"
+
+
+class TestBatteryDeviceClassInference:
+    """Reclassifying params.json 'battery' class when the unit is not '%'."""
+
+    def test_voltage_battery_params_infer_voltage(self) -> None:
+        """Battery-tagged voltage parameters resolve to voltage instead of battery."""
+        assert get_param_device_class("LV_V") == "voltage"
+        assert get_param_device_class("HV_C_V_001") == "voltage"
+        assert get_param_device_class("AC_C_V") == "voltage"
+        assert get_param_device_class("CAPACITOR") == "voltage"
+
+    def test_percent_battery_param_keeps_battery(self) -> None:
+        """State-of-charge percentage parameters retain the battery device class."""
+        assert get_param_device_class("SOC") == "battery"
+
+    def test_amp_hour_battery_param_returns_none(self) -> None:
+        """Battery-tagged Ah capacity parameters drop invalid battery class cleanly."""
+        assert get_param_device_class("HV_CAPACITY") is None
+
+    def test_infer_device_class_from_unit(self) -> None:
+        """infer_device_class_from_unit covers electrical, thermal, and unknown units."""
+        from custom_components.wican.param_loader import infer_device_class_from_unit
+
+        assert infer_device_class_from_unit("V") == "voltage"
+        assert infer_device_class_from_unit("mV") == "voltage"
+        assert infer_device_class_from_unit("A") == "current"
+        assert infer_device_class_from_unit("kW") == "power"
+        assert infer_device_class_from_unit("kWh") == "energy"
+        assert infer_device_class_from_unit("°C") == "temperature"
+        assert infer_device_class_from_unit("%") == "battery"
+        assert infer_device_class_from_unit("Ah") is None
+        assert infer_device_class_from_unit(None) is None
+
+
+class TestLifetimeCounterStateClass:
+    """Explicit monotonic lifetime counters return total_increasing."""
+
+    @pytest.mark.parametrize(
+        "pid_name",
+        [
+            "KWH_CHARGED",
+            "KWH_DISCHARGED",
+            "ODOMETER",
+            "A6-Odometer",
+            "ODOMETER_MI",
+            "DIST_SINCE_FULL_CHARGE",
+            "HV_AH_CHARGED",
+            "HV_AH_DISCHARGED",
+            "TIME_AT_100_SOC",
+        ],
+    )
+    def test_lifetime_counters_return_total_increasing(self, pid_name: str) -> None:
+        from custom_components.wican.param_loader import get_param_state_class
+
+        assert get_param_state_class(pid_name) == "total_increasing"
+
+    @pytest.mark.parametrize("pid_name", ["SOC", "HV_KWH_R", "RANGE", "SPEED", "SomeRow"])
+    def test_non_counters_return_none(self, pid_name: str) -> None:
+        from custom_components.wican.param_loader import get_param_state_class
+
+        assert get_param_state_class(pid_name) is None

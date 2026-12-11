@@ -8,7 +8,9 @@ Runtime updates are fetched from GitHub on every config-entry setup/reload
 (coalesced across concurrent setups, cheap via ETag conditional requests)
 and persisted in Home Assistant's .storage — never into the integration
 package directory. The bundled copy is the offline fallback. Users can
-force a refresh with the "Refresh integration definitions" button.
+force a refresh with the "Refresh integration definitions" button. An entry
+with the release-definitions option on keeps the bundled copy alone in use:
+nothing is fetched and the stored copy is not applied.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from .const import (
     PARAMS_STORAGE_KEY,
     PARAMS_STORAGE_VERSION,
 )
+from .definitions import release_definitions
 from .helpers import async_read_capped
 
 if TYPE_CHECKING:
@@ -371,6 +374,28 @@ class _ParamsManager:
         self._applied_stored = False
         self._etag: str | None = None
         self._last_fetch = 0.0
+        # _PARAMS is the bundled copy until a stored or fetched one applies.
+        self._bundled = True
+
+    async def _async_apply_bundled(self) -> None:
+        """Put the bundled copy back in use, forgetting what was applied.
+
+        So turning the release-definitions option off again applies the
+        stored copy and fetches as at a first setup.
+        """
+        if self._bundled:
+            return
+        bundled = await self._hass.async_add_executor_job(_load_params)
+        _PARAMS.clear()
+        _PARAMS.update(bundled)
+        self._bundled = True
+        self._applied_stored = False
+        self._etag = None
+        self._last_fetch = 0.0
+        _LOGGER.info(
+            "Using this release's parameter definitions (%d parameters)",
+            len(bundled),
+        )
 
     async def _async_apply_stored(self) -> None:
         stored = await self._store.async_load()
@@ -386,8 +411,8 @@ class _ParamsManager:
         raw_etag = stored.get("etag")
         if isinstance(raw_etag, str):
             self._etag = raw_etag
-        _PARAMS.clear()
-        _PARAMS.update(validated)
+        _apply_params_overlay(validated)
+        self._bundled = False
         _LOGGER.debug(
             "Applied %d stored parameter definitions", len(validated),
         )
@@ -396,9 +421,13 @@ class _ParamsManager:
         """Apply stored params, then fetch updates.
 
         Returns True when new definitions were applied, False when already
-        up to date, None when the fetch failed (stored/bundled kept).
+        up to date or when the release's definitions are asked for, None
+        when the fetch failed (stored/bundled kept).
         """
         async with self._lock:
+            if release_definitions(self._hass):
+                await self._async_apply_bundled()
+                return False
             if not self._applied_stored:
                 self._applied_stored = True
                 try:
@@ -421,8 +450,8 @@ class _ParamsManager:
             if result.unchanged or result.data is None:
                 return False
 
-            _PARAMS.clear()
-            _PARAMS.update(result.data)
+            _apply_params_overlay(result.data)
+            self._bundled = False
             self._etag = result.etag
             try:
                 await self._store.async_save(
@@ -466,15 +495,32 @@ async def async_force_params_refresh(hass: HomeAssistant) -> bool | None:
     return await _get_manager(hass).async_sync(force=True)
 
 
+def _apply_params_overlay(overlay: dict[str, ParamDefinition]) -> None:
+    """Apply remote or stored params on top of the bundled definitions.
+
+    Bundled-only parameters survive (so an older .storage cache cannot drop
+    newly bundled definitions after an offline upgrade, and local additions
+    are preserved), while overlay definitions win on conflicts.
+    """
+    _PARAMS.clear()
+    _PARAMS.update(_BUNDLED_PARAMS)
+    _PARAMS.update(overlay)
+
+
 def reload_params() -> None:
     """Reload params from disk (useful after update)."""
     new_params = _load_params()
+    _BUNDLED_PARAMS.clear()
+    _BUNDLED_PARAMS.update(new_params)
     _PARAMS.clear()
-    _PARAMS.update(new_params)
+    _PARAMS.update(_BUNDLED_PARAMS)
 
 
-# Mutable params dict (can be updated at runtime)
-_PARAMS: dict[str, ParamDefinition] = _load_params()
+# Read-only base layer from bundled data/params.json (refreshed by reload_params)
+_BUNDLED_PARAMS: dict[str, ParamDefinition] = _load_params()
+
+# Mutable effective params dict (bundled base overlaid with stored/fetched updates)
+_PARAMS: dict[str, ParamDefinition] = dict(_BUNDLED_PARAMS)
 
 
 # Mapping from common PID variants to canonical params.json names
@@ -774,6 +820,67 @@ def get_param_unit(param_name: str) -> str | None:
     return None
 
 
+# params.json often sets "class": "battery" for any battery-related sensor
+# regardless of its unit (198 entries, including HV_C_V_001..188, LV_V,
+# AC_C_V, and CAPACITOR). Home Assistant's battery device class accepts
+# only "%", so infer the actual device class from the unit instead of
+# dropping it.
+_UNIT_TO_DEVICE_CLASS: Final[dict[str, str]] = {
+    "v": "voltage",
+    "mv": "voltage",
+    "kv": "voltage",
+    "volts": "voltage",
+    "a": "current",
+    "ma": "current",
+    "amps": "current",
+    "w": "power",
+    "kw": "power",
+    "mw": "power",
+    "watts": "power",
+    "wh": "energy",
+    "kwh": "energy",
+    "mwh": "energy",
+    "°c": "temperature",
+    "°f": "temperature",
+    "k": "temperature",
+    "degc": "temperature",
+    "degf": "temperature",
+    "%": "battery",
+}
+
+
+def infer_device_class_from_unit(unit: str | None) -> str | None:
+    """Infer a Home Assistant device class from a battery-related unit."""
+    if not unit:
+        return None
+    return _UNIT_TO_DEVICE_CLASS.get(unit.strip().lower())
+
+
+# Monotonically increasing lifetime/trip totals whose HA state_class must be
+# TOTAL_INCREASING rather than MEASUREMENT. Unknown energy/volume PIDs are
+# intentionally excluded because vehicle profiles often tag decreasing tank
+# or remaining-battery levels with "volume" or "energy".
+_LIFETIME_COUNTER_PIDS: Final[frozenset[str]] = frozenset(
+    {
+        "DIST_SINCE_FULL_CHARGE",
+        "HV_AH_CHARGED",
+        "HV_AH_DISCHARGED",
+        "KWH_CHARGED",
+        "KWH_DISCHARGED",
+        "ODOMETER",
+        "ODOMETER_MI",
+        "TIME_AT_100_SOC",
+    },
+)
+
+
+def get_param_state_class(param_name: str) -> str | None:
+    """Return the HA state_class override for known monotonic counter PIDs."""
+    if _normalize_param_name(param_name) in _LIFETIME_COUNTER_PIDS:
+        return "total_increasing"
+    return None
+
+
 def get_param_device_class(param_name: str) -> str | None:
     """Get the device class for a parameter name.
 
@@ -786,9 +893,14 @@ def get_param_device_class(param_name: str) -> str | None:
     key = _normalize_param_name(param_name)
 
     if key in _PARAMS:
-        device_class = str(_PARAMS[key].get("settings", {}).get("class", "") or "")
+        settings = _PARAMS[key].get("settings", {})
+        device_class = str(settings.get("class", "") or "")
         # Return None for empty/none classes
         if device_class and device_class.lower() not in ("", "none"):
+            if device_class.lower() == "battery":
+                unit = settings.get("unit", "")
+                if unit and unit.strip() != "%":
+                    return infer_device_class_from_unit(unit)
             return device_class
 
     return None

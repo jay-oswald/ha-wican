@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from .devices import MeatPiDeviceProfile
     from .github_releases import GitHubReleasesCoordinator
     from .history import HistorySyncResult
+    from .sleep import KeepAwake
 
 
 @dataclass
@@ -45,6 +46,9 @@ class MeatPiRuntimeData:
     github_coordinator: GitHubReleasesCoordinator
     webhook_id: str
     post_interval: int
+    # Whether the entry set up with the release-definitions option on; a
+    # change of it reloads every entry (see _async_entry_updated).
+    release_definitions: bool = False
     device_host: str | None = None
     device_ip: str | None = None
     # Device-reported VPN tunnel address (WireGuard/Tailscale), used as the
@@ -81,6 +85,16 @@ class MeatPiRuntimeData:
     # that was asleep at setup still gains its control entities later.
     probe_successful: bool = False
     last_probe_retry: float = 0.0
+    # The device answered 401: it asks for its admin password, or refused
+    # the stored app token. Set until a probe is answered again or the
+    # entry is reloaded with a new token; no registration and no history
+    # catch-up is tried meanwhile (helpers.note_device_auth_required).
+    auth_required: bool = False
+    # The device does not show the certificate kept for it (another one,
+    # or its encrypted connection is off). Set until the user has decided
+    # or the kept certificate answers again; nothing is asked of the
+    # device meanwhile (helpers.note_device_certificate_changed).
+    certificate_changed: bool = False
     # History backfill (see history.py): run coalescing + rate limiting,
     # and the last run's counters for diagnostics.
     history_sync_running: bool = False
@@ -93,3 +107,7 @@ class MeatPiRuntimeData:
     history_followup: Callable[[], None] | None = None
     history_followups: int = 0
     history_followup_due: float | None = None  # epoch seconds, diagnostics
+    # The keep-awake lease Home Assistant holds on the device (sleep.py):
+    # wanted through the Keep awake switch or the keep_awake action, set on
+    # the device and renewed while it is wanted.
+    keep_awake: KeepAwake | None = None

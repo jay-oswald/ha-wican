@@ -5,10 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.diagnostics import async_redact_data
-from homeassistant.const import CONF_WEBHOOK_ID
+from homeassistant.const import CONF_TOKEN, CONF_WEBHOOK_ID
 from homeassistant.helpers import entity_registry as er
 
 from .const import CONF_READS_PUSH_REPLY
+from .device_tls import entry_fingerprint, format_fingerprint
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -16,8 +17,9 @@ if TYPE_CHECKING:
     from . import MeatPiConfigEntry
 
 # webhook_url embeds the webhook secret in its path; vpn_ip can be a
-# publicly routable address for the device.
-TO_REDACT = {CONF_WEBHOOK_ID, "webhook_url", "vpn_ip"}
+# publicly routable address for the device; the token is the app token of
+# a device with an admin password (the password itself is never stored).
+TO_REDACT = {CONF_WEBHOOK_ID, CONF_TOKEN, "webhook_url", "vpn_ip"}
 
 # Entity attributes dumped with each state: the device tracker carries the
 # vehicle's location, which HA treats as sensitive in diagnostics.
@@ -81,6 +83,7 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry."""
     coordinator = config_entry.runtime_data.coordinator
+    fingerprint = entry_fingerprint(config_entry)
 
     # Redact sensitive data
     entry_data = async_redact_data(dict(config_entry.data), TO_REDACT)
@@ -125,6 +128,21 @@ async def async_get_config_entry_diagnostics(
         "capabilities": {
             "api_level": config_entry.runtime_data.capabilities.api_level,
             "components": sorted(config_entry.runtime_data.capabilities.components),
+        },
+        # The device's admin password: whether Home Assistant holds an app
+        # token for it, and whether the device last asked for one (a 401).
+        "auth": {
+            "token_stored": bool(config_entry.data.get(CONF_TOKEN)),
+            "auth_required": config_entry.runtime_data.auth_required,
+        },
+        # The device's encrypted connection: whether Home Assistant keeps
+        # the device's certificate (it then speaks https to that one only),
+        # its SHA-256 to compare with the device's own page (no secret),
+        # and whether the device last showed another one.
+        "tls": {
+            "certificate_kept": fingerprint is not None,
+            "fingerprint": format_fingerprint(fingerprint) if fingerprint else None,
+            "certificate_changed": config_entry.runtime_data.certificate_changed,
         },
         "history_sync": _history_sync_diagnostics(config_entry),
         "push_reply": _push_reply_diagnostics(config_entry),
