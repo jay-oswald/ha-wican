@@ -1192,3 +1192,29 @@ async def test_battery_class_reclassified_from_unit_in_sensor_config(
     soc_state = hass.states.get("sensor.wican_device_soc")
     assert soc_state is not None
     assert soc_state.attributes.get("device_class") == "battery"
+
+
+@pytest.mark.parametrize(
+    ("pid_key", "config", "expected_precision"),
+    [
+        ("HV_V", {"unit": "V", "class": "voltage"}, 2),
+        ("COOLANT_TMP", {"unit": "°C", "class": "temperature"}, 1),
+        ("RANGE", {"unit": "km", "class": "distance"}, 1),
+        ("HV_KWH_R", {"unit": "kWh", "class": "energy_storage"}, 2),
+        ("SOC", {"unit": "%", "class": "battery"}, 1),
+        ("SPEED", {"unit": "km/h", "class": "speed"}, 0),
+        ("BARO", {"unit": "kPa", "class": "pressure"}, 0),
+        ("ENGINE_RPM", {"unit": "rpm", "class": ""}, None),
+        ("RAW_CODE", {"unit": "none", "class": "none"}, None),
+    ],
+)
+def test_pid_suggested_display_precision(
+    pid_key: str,
+    config: dict[str, str],
+    expected_precision: int | None,
+) -> None:
+    """PID descriptions get sensible per-device-class display precision."""
+    from custom_components.wican.sensor import _build_pid_entity_description
+
+    desc = _build_pid_entity_description(pid_key, config)
+    assert desc.suggested_display_precision == expected_precision
