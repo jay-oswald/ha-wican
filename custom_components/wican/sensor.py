@@ -76,9 +76,11 @@ _ENERGY_LEVEL_PIDS: Final[frozenset[str]] = frozenset(
 
 # How many decimals to display, per device class. Unit conversions (km -> mi,
 # °C -> °F) run after native_value rounding, and integral doubles lose their
-# fraction in firmware JSON (345 vs 345.00 V). Voltage keeps two decimals so
-# per-cell HV differences stay visible. Sensors without a device class are left
-# alone because units like rpm or cell indices have no sensible blanket default.
+# fraction in firmware JSON (345 vs 345.00 V). Voltage keeps three decimals:
+# the cells of a traction battery differ by millivolts (3.845 V beside
+# 3.851 V), and three is what a PID value keeps (PID_VALUE_DECIMALS). Sensors
+# without a device class are left alone because units like rpm or cell
+# indices have no sensible blanket default.
 _DEFAULT_PRECISION: Final[dict[SensorDeviceClass, int]] = {
     SensorDeviceClass.ATMOSPHERIC_PRESSURE: 0,
     SensorDeviceClass.BATTERY: 1,
@@ -93,7 +95,7 @@ _DEFAULT_PRECISION: Final[dict[SensorDeviceClass, int]] = {
     SensorDeviceClass.PRESSURE: 0,
     SensorDeviceClass.SPEED: 0,
     SensorDeviceClass.TEMPERATURE: 1,
-    SensorDeviceClass.VOLTAGE: 2,
+    SensorDeviceClass.VOLTAGE: 3,
 }
 
 

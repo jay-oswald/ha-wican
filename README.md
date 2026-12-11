@@ -735,7 +735,10 @@ automation:
   battery level in Home Assistant.
 - **PID values keep three decimals.** The device computes a value from the
   bytes of the car's answer; `25.0980392156863` is shown as `25.098`. The
-  position of a GPS fix keeps every digit.
+  position of a GPS fix keeps every digit. On the page a sensor with a class
+  is shown with the decimals that fit it (a temperature one, a speed none, a
+  voltage three); the entity's settings change that, and the state itself
+  keeps its three decimals.
 - **One device per config entry.** Each WiCAN adapter is added separately.
 - **Webhook reachability is required.** The device must be able to reach Home
   Assistant's webhook URL; if it cannot, entities will not update and a repair

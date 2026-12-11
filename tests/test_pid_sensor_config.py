@@ -1197,7 +1197,9 @@ async def test_battery_class_reclassified_from_unit_in_sensor_config(
 @pytest.mark.parametrize(
     ("pid_key", "config", "expected_precision"),
     [
-        ("HV_V", {"unit": "V", "class": "voltage"}, 2),
+        ("HV_V", {"unit": "V", "class": "voltage"}, 3),
+        # a cell: called battery by the profiles, a voltage by its unit
+        ("HV_C_V_001", {"unit": "V", "class": "battery"}, 3),
         ("COOLANT_TMP", {"unit": "°C", "class": "temperature"}, 1),
         ("RANGE", {"unit": "km", "class": "distance"}, 1),
         ("HV_KWH_R", {"unit": "kWh", "class": "energy_storage"}, 2),
