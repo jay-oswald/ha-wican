@@ -26,6 +26,7 @@ from .const import (
     CONF_HISTORY_SYNC,
     CONF_KEEP_LAST_VALUES,
     CONF_POST_INTERVAL,
+    CONF_RELEASE_DEFINITIONS,
     CONF_TLS_FINGERPRINT,
     DEFAULT_HISTORY_PREFER_LIVE,
     DEFAULT_HISTORY_STATES,
@@ -33,6 +34,7 @@ from .const import (
     DEFAULT_HISTORY_SYNC,
     DEFAULT_KEEP_LAST_VALUES,
     DEFAULT_POST_INTERVAL,
+    DEFAULT_RELEASE_DEFINITIONS,
     DOMAIN,
     MAX_HISTORY_STATES_STEP,
     MAX_POST_INTERVAL,
@@ -847,6 +849,12 @@ class MeatPiOptionsFlow(config_entries.OptionsFlow):
                     CONF_KEEP_LAST_VALUES,
                     default=options.get(
                         CONF_KEEP_LAST_VALUES, DEFAULT_KEEP_LAST_VALUES,
+                    ),
+                ): bool,
+                vol.Required(
+                    CONF_RELEASE_DEFINITIONS,
+                    default=options.get(
+                        CONF_RELEASE_DEFINITIONS, DEFAULT_RELEASE_DEFINITIONS,
                     ),
                 ): bool,
             },
