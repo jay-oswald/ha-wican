@@ -863,3 +863,32 @@ async def test_sync_unsupported_format_imports_nothing(
     assert any("not JSON lines or CSV" in e for e in result.errors)
     api.async_fs_list.assert_not_called()
     mock_recorder_calls["import"].assert_not_called()
+
+
+async def test_sync_skips_non_measurement_state_classes(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    mock_recorder_calls: dict[str, MagicMock],
+) -> None:
+    """TOTAL_INCREASING counters and state_class=None sensors are skipped cleanly."""
+    entry = await _entry_with_api(
+        hass,
+        mock_config_entry,
+        pids=("SOC", "KWH_CHARGED", "HV_C_V_MIN_NO"),
+    )
+    entry.runtime_data.api.async_export_log_rows = _export_rows(
+        [
+            {"ts": H1 + 60, "name": "SOC", "value": 80},
+            {"ts": H1 + 60, "name": "KWH_CHARGED", "value": 1500.5},
+            {"ts": H1 + 60, "name": "HV_C_V_MIN_NO", "value": 12},
+        ],
+    )
+
+    result = await async_sync_history(hass, entry)
+
+    assert result.pids_imported == 1
+    assert result.pids_skipped == 2
+    assert result.errors == []
+    assert mock_recorder_calls["import"].call_count == 1
+    imported_meta = mock_recorder_calls["import"].call_args.args[1]
+    assert imported_meta["statistic_id"].endswith("_soc")

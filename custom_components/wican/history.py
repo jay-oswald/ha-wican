@@ -66,6 +66,7 @@ from homeassistant.components.recorder.statistics import (
     get_metadata,
     statistics_during_period,
 )
+from homeassistant.components.sensor import SensorStateClass
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.recorder import get_instance
 from homeassistant.helpers.storage import Store
@@ -212,6 +213,7 @@ class _Target:
     unit: str | None  # the unit Home Assistant shows the sensor in (its states)
     logged_unit: str | None  # the unit of the device's values
     decimals: int = PID_VALUE_DECIMALS  # of a state written for it
+    state_class: SensorStateClass | None = SensorStateClass.MEASUREMENT
 
 
 @dataclass(slots=True)
@@ -1251,6 +1253,35 @@ class HistorySync:
             ).native_unit_of_measurement
         return None
 
+    def _target_state_class(
+        self,
+        name: str,
+        device_key: str | None,
+        unit: str | None,
+    ) -> SensorStateClass | None:
+        """Return the sensor's state_class for statistics compatibility checks."""
+        if device_key is not None:
+            for description in SENSOR_DESCRIPTIONS:
+                if description.key == device_key:
+                    return description.state_class
+            return None
+        from .sensor import (  # noqa: PLC0415  (sensor.py imports this package)
+            DYNAMIC_PID_SENSORS,
+            _build_pid_entity_description,
+        )
+
+        entity = DYNAMIC_PID_SENSORS.get(self._entry.entry_id, {}).get(name)
+        if entity is not None:
+            return entity.entity_description.state_class
+        config = (getattr(self._entry, "data", None) or {}).get("config")
+        pid_config = config.get(name) if isinstance(config, dict) else None
+        effective_config: dict[str, Any] = (
+            pid_config
+            if isinstance(pid_config, dict)
+            else ({"unit": unit} if unit else {})
+        )
+        return _build_pid_entity_description(name, effective_config).state_class
+
     def _resolve_entities(self, names: list[str]) -> dict[str, _Target]:
         """Map logged names to the sensors they fill.
 
@@ -1280,11 +1311,16 @@ class HistorySync:
                 logged_unit = self._logged_unit(name, device_key)
             except Exception:  # a description that does not build
                 logged_unit = None
+            try:
+                state_class = self._target_state_class(name, device_key, unit)
+            except Exception:
+                state_class = None
             resolved[name] = _Target(
                 entity_id,
                 unit,
                 logged_unit,
                 6 if name in ("gps_latitude", "gps_longitude") else PID_VALUE_DECIMALS,
+                state_class,
             )
         return resolved
 
@@ -1293,6 +1329,26 @@ class HistorySync:
         return bool(options.get(CONF_HISTORY_PREFER_LIVE, DEFAULT_HISTORY_PREFER_LIVE))
 
     # -- the sync ----------------------------------------------------------
+
+    @staticmethod
+    def _pending_hours(
+        hour_buckets: dict[int, _Bucket],
+        taken: set[int],
+        *,
+        prefer_live: bool,
+    ) -> tuple[list[int], int, int]:
+        """Partition bucket hours into pending imports vs skipped live hours."""
+        pending: list[int] = []
+        skipped_hours = 0
+        overwritten = 0
+        for hour in sorted(hour_buckets):
+            if hour in taken:
+                if prefer_live:
+                    skipped_hours += 1
+                    continue
+                overwritten += 1
+            pending.append(hour)
+        return pending, skipped_hours, overwritten
 
     async def _async_import_buckets(
         self,
@@ -1325,18 +1381,18 @@ class HistorySync:
         max_imported_ts = 0.0
         failed_floor: float | None = None
         for name, target in resolved.items():
+            # Hourly mean-only statistics are only valid for MEASUREMENT
+            # sensors: importing has_sum=False metadata for TOTAL_INCREASING
+            # counters corrupts recorder statistics, and importing for
+            # state_class=None sensors triggers a recorder repair warning.
+            if target.state_class != SensorStateClass.MEASUREMENT:
+                result.pids_skipped += 1
+                continue
             entity_id = target.entity_id
             taken = existing_hours.get(entity_id, set())
-            pending: list[int] = []
-            skipped_hours = 0
-            overwritten = 0
-            for hour in sorted(buckets[name]):
-                if hour in taken:
-                    if prefer_live:
-                        skipped_hours += 1
-                        continue
-                    overwritten += 1
-                pending.append(hour)
+            pending, skipped_hours, overwritten = self._pending_hours(
+                buckets[name], taken, prefer_live=prefer_live,
+            )
             result.hours_skipped_existing += skipped_hours
             if not pending:
                 continue
