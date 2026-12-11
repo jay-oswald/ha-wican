@@ -820,6 +820,42 @@ def get_param_unit(param_name: str) -> str | None:
     return None
 
 
+# params.json often sets "class": "battery" for any battery-related sensor
+# regardless of its unit (198 entries, including HV_C_V_001..188, LV_V,
+# AC_C_V, and CAPACITOR). Home Assistant's battery device class accepts
+# only "%", so infer the actual device class from the unit instead of
+# dropping it.
+_UNIT_TO_DEVICE_CLASS: Final[dict[str, str]] = {
+    "v": "voltage",
+    "mv": "voltage",
+    "kv": "voltage",
+    "volts": "voltage",
+    "a": "current",
+    "ma": "current",
+    "amps": "current",
+    "w": "power",
+    "kw": "power",
+    "mw": "power",
+    "watts": "power",
+    "wh": "energy",
+    "kwh": "energy",
+    "mwh": "energy",
+    "°c": "temperature",
+    "°f": "temperature",
+    "k": "temperature",
+    "degc": "temperature",
+    "degf": "temperature",
+    "%": "battery",
+}
+
+
+def infer_device_class_from_unit(unit: str | None) -> str | None:
+    """Infer a Home Assistant device class from a battery-related unit."""
+    if not unit:
+        return None
+    return _UNIT_TO_DEVICE_CLASS.get(unit.strip().lower())
+
+
 def get_param_device_class(param_name: str) -> str | None:
     """Get the device class for a parameter name.
 
@@ -832,9 +868,14 @@ def get_param_device_class(param_name: str) -> str | None:
     key = _normalize_param_name(param_name)
 
     if key in _PARAMS:
-        device_class = str(_PARAMS[key].get("settings", {}).get("class", "") or "")
+        settings = _PARAMS[key].get("settings", {})
+        device_class = str(settings.get("class", "") or "")
         # Return None for empty/none classes
         if device_class and device_class.lower() not in ("", "none"):
+            if device_class.lower() == "battery":
+                unit = settings.get("unit", "")
+                if unit and unit.strip() != "%":
+                    return infer_device_class_from_unit(unit)
             return device_class
 
     return None

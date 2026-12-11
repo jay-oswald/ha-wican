@@ -44,6 +44,7 @@ from .param_loader import (
     get_param_device_class,
     get_param_icon,
     get_param_unit,
+    infer_device_class_from_unit,
     is_valid_class_unit_combo,
     is_valid_device_class,
 )
@@ -141,6 +142,19 @@ def _class_with_a_unit_of_its_own(
     return device_class
 
 
+def _reclassify_battery_class(
+    device_class: str | SensorDeviceClass | None,
+    unit: str | None,
+) -> str | SensorDeviceClass | None:
+    """Reclassify an overloaded 'battery' device class using the sensor's unit."""
+    is_battery = device_class is SensorDeviceClass.BATTERY or (
+        isinstance(device_class, str) and device_class.strip().lower() == "battery"
+    )
+    if is_battery and unit and unit.strip() != "%":
+        return infer_device_class_from_unit(unit)
+    return device_class
+
+
 def _normalize_device_class(
     device_class: str | SensorDeviceClass | None,
     unit: str | None,
@@ -161,8 +175,8 @@ def _normalize_device_class(
     Returns:
         Valid SensorDeviceClass enum or None.
     """
-    # Handle "none" string as None
-    if isinstance(device_class, str) and device_class.lower() == "none":
+    # Handle "none" and empty strings as None
+    if isinstance(device_class, str) and device_class.strip().lower() in ("", "none"):
         device_class = None
 
     # Anything other than a string/enum class is device garbage.
@@ -172,6 +186,11 @@ def _normalize_device_class(
             device_class, pid_key or "sensor",
         )
         device_class = None
+
+    # Firmware vehicle profiles reuse "battery" for any battery-related reading
+    # (such as cell voltages in V or capacity in Ah), whereas HA's battery
+    # class only accepts "%". Reclassify from the unit before params.json fallback.
+    device_class = _reclassify_battery_class(device_class, unit)
 
     # Try to get fallback from params.json if no class provided
     if device_class is None and pid_key:
