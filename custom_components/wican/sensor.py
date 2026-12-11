@@ -43,6 +43,7 @@ from .entity import MeatPiEntity, async_add_once_reported
 from .param_loader import (
     get_param_device_class,
     get_param_icon,
+    get_param_state_class,
     get_param_unit,
     infer_device_class_from_unit,
     is_valid_class_unit_combo,
@@ -56,6 +57,8 @@ from .pid_config import (
 from .sleep import sleep_state
 
 if TYPE_CHECKING:
+    from typing import Final
+
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
     from . import MeatPiConfigEntry
@@ -63,6 +66,13 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 PARALLEL_UPDATES = 0
+
+# Known stored-energy level PIDs (remaining/usable pack capacity, which can
+# decrease as the vehicle drives). Home Assistant requires ENERGY_STORAGE
+# rather than ENERGY for measurement-style energy sensors.
+_ENERGY_LEVEL_PIDS: Final[frozenset[str]] = frozenset(
+    {"HV_CAPACITY_KWH", "HV_CAPACITY_R", "HV_KWH_R"},
+)
 
 
 def _get_pid_unit(pid_key: str, config_unit: str | None = None) -> str | None:
@@ -155,6 +165,46 @@ def _reclassify_battery_class(
     return device_class
 
 
+def _resolve_energy_device_class(
+    device_class: SensorDeviceClass | None,
+    pid_key: str | None,
+) -> SensorDeviceClass | None:
+    """Map stored-energy level PIDs from ENERGY to ENERGY_STORAGE."""
+    if (
+        device_class is SensorDeviceClass.ENERGY
+        and pid_key
+        and pid_key.upper() in _ENERGY_LEVEL_PIDS
+    ):
+        return SensorDeviceClass.ENERGY_STORAGE
+    return device_class
+
+
+def _get_pid_state_class(
+    unit: str | None,
+    device_class: SensorDeviceClass | None,
+    pid_key: str,
+) -> SensorStateClass | None:
+    """Determine the state_class for a PID sensor once proven numeric."""
+    if device_class in NON_NUMERIC_DEVICE_CLASSES:
+        return None
+    hint = (
+        SensorStateClass.TOTAL_INCREASING
+        if get_param_state_class(pid_key) == "total_increasing"
+        else None
+    )
+    if device_class is None and unit is None and hint is None:
+        return None
+    if hint is not None:
+        allowed = (
+            DEVICE_CLASS_STATE_CLASSES.get(device_class)
+            if device_class is not None
+            else None
+        )
+        if allowed is None or hint in allowed:
+            return hint
+    return SensorStateClass.MEASUREMENT
+
+
 def _normalize_device_class(
     device_class: str | SensorDeviceClass | None,
     unit: str | None,
@@ -212,6 +262,8 @@ def _normalize_device_class(
                 device_class, pid_key or "sensor",
             )
             return None
+
+    device_class = _resolve_energy_device_class(device_class, pid_key)
 
     # A WiCAN device only ever reports JSON scalars, so device classes whose
     # state must be a datetime/date/enum can never be satisfied and would make
@@ -271,23 +323,25 @@ def _build_pid_entity_description(
     # Home Assistant's spelling ("degC" is its "°C").
     unit = home_assistant_unit(_get_pid_unit(pid_key, config.get("unit")))
     device_class = _normalize_device_class(config.get("class"), unit, pid_key)
+    state_class = _get_pid_state_class(unit, device_class, pid_key)
     icon = _get_pid_icon(pid_key, device_class)
-    # A PID sensor is a measurement once it has shown a number. Home
-    # Assistant takes some classes only as a total (energy, gas, water,
-    # volume): with one of those every sensor is a warning in its log.
-    # The class is left out; the unit and the icon stay.
-    if device_class is not None:
+    # Drop any device_class that does not accept the resolved state_class.
+    # Unknown PIDs tagged "energy" or "volume" stay MEASUREMENT and drop their
+    # device_class (so decreasing levels never look like resetting counters),
+    # while explicit lifetime counters like KWH_CHARGED keep ENERGY with
+    # TOTAL_INCREASING.
+    if device_class is not None and state_class is not None:
         state_classes = DEVICE_CLASS_STATE_CLASSES.get(device_class)
-        if state_classes is not None and SensorStateClass.MEASUREMENT not in state_classes:
+        if state_classes is not None and state_class not in state_classes:
             _LOGGER.debug(
-                "Home Assistant takes %s only as a total, dropping device_class for %s",
-                device_class.value, pid_key,
+                "Home Assistant does not take %s with state_class %s, dropping device_class for %s",
+                device_class.value, state_class.value, pid_key,
             )
             device_class = None
 
     _LOGGER.debug(
-        "PID sensor %s described with unit=%s, device_class=%s, icon=%s",
-        pid_key, unit, device_class, icon,
+        "PID sensor %s described with unit=%s, device_class=%s, state_class=%s, icon=%s",
+        pid_key, unit, device_class, state_class, icon,
     )
 
     return MeatPiSensorEntityDescription(
@@ -295,6 +349,7 @@ def _build_pid_entity_description(
         name=pid_key,
         device_class=device_class,
         native_unit_of_measurement=unit,
+        state_class=state_class,
         icon=icon,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=_pid_enabled_by_default(pid_key),
@@ -959,15 +1014,15 @@ class MeatPiPidSensorEntity(MeatPiEntity, RestoreSensor):
 
     @property
     def state_class(self) -> SensorStateClass | None:
-        """Return MEASUREMENT once the PID has proven to be numeric.
+        """Return the description's state_class once the PID has proven numeric.
 
         PID values are usually numbers (rpm, temperature) but can be text
-        (gear position, VIN). Latching the state class on the first numeric
-        value keeps long-term statistics for numeric PIDs while letting text
-        PIDs work instead of failing every state write.
+        (gear position, VIN) or dimensionless indices/bitfields. Latching
+        state_class on the first numeric value keeps long-term statistics for
+        numeric sensors while leaving text and dimensionless PIDs clean.
         """
         if self._numeric_seen:
-            return SensorStateClass.MEASUREMENT
+            return self.entity_description.state_class
         return None
 
     def _usable_value(self, raw_value: Any) -> Any:

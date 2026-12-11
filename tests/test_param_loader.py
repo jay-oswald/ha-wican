@@ -853,3 +853,32 @@ class TestBatteryDeviceClassInference:
         assert infer_device_class_from_unit("%") == "battery"
         assert infer_device_class_from_unit("Ah") is None
         assert infer_device_class_from_unit(None) is None
+
+
+class TestLifetimeCounterStateClass:
+    """Explicit monotonic lifetime counters return total_increasing."""
+
+    @pytest.mark.parametrize(
+        "pid_name",
+        [
+            "KWH_CHARGED",
+            "KWH_DISCHARGED",
+            "ODOMETER",
+            "A6-Odometer",
+            "ODOMETER_MI",
+            "DIST_SINCE_FULL_CHARGE",
+            "HV_AH_CHARGED",
+            "HV_AH_DISCHARGED",
+            "TIME_AT_100_SOC",
+        ],
+    )
+    def test_lifetime_counters_return_total_increasing(self, pid_name: str) -> None:
+        from custom_components.wican.param_loader import get_param_state_class
+
+        assert get_param_state_class(pid_name) == "total_increasing"
+
+    @pytest.mark.parametrize("pid_name", ["SOC", "HV_KWH_R", "RANGE", "SPEED", "SomeRow"])
+    def test_non_counters_return_none(self, pid_name: str) -> None:
+        from custom_components.wican.param_loader import get_param_state_class
+
+        assert get_param_state_class(pid_name) is None
