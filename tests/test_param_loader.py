@@ -773,3 +773,36 @@ class TestStoredEtagTrust:
 
         assert fetch.call_args.kwargs.get("etag") == 'W/"fresh"'
         assert pl._PARAMS["GOOD"]["description"] == "ok"
+
+
+class TestBatteryDeviceClassInference:
+    """Reclassifying params.json 'battery' class when the unit is not '%'."""
+
+    def test_voltage_battery_params_infer_voltage(self) -> None:
+        """Battery-tagged voltage parameters resolve to voltage instead of battery."""
+        assert get_param_device_class("LV_V") == "voltage"
+        assert get_param_device_class("HV_C_V_001") == "voltage"
+        assert get_param_device_class("AC_C_V") == "voltage"
+        assert get_param_device_class("CAPACITOR") == "voltage"
+
+    def test_percent_battery_param_keeps_battery(self) -> None:
+        """State-of-charge percentage parameters retain the battery device class."""
+        assert get_param_device_class("SOC") == "battery"
+
+    def test_amp_hour_battery_param_returns_none(self) -> None:
+        """Battery-tagged Ah capacity parameters drop invalid battery class cleanly."""
+        assert get_param_device_class("HV_CAPACITY") is None
+
+    def test_infer_device_class_from_unit(self) -> None:
+        """infer_device_class_from_unit covers electrical, thermal, and unknown units."""
+        from custom_components.wican.param_loader import infer_device_class_from_unit
+
+        assert infer_device_class_from_unit("V") == "voltage"
+        assert infer_device_class_from_unit("mV") == "voltage"
+        assert infer_device_class_from_unit("A") == "current"
+        assert infer_device_class_from_unit("kW") == "power"
+        assert infer_device_class_from_unit("kWh") == "energy"
+        assert infer_device_class_from_unit("°C") == "temperature"
+        assert infer_device_class_from_unit("%") == "battery"
+        assert infer_device_class_from_unit("Ah") is None
+        assert infer_device_class_from_unit(None) is None

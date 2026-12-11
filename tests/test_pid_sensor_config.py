@@ -1069,3 +1069,52 @@ async def test_changed_pid_config_persists_without_new_pid(
 
     entry = hass.config_entries.async_get_entry(mock_config_entry.entry_id)
     assert entry.data["config"]["coolant"]["unit"] == "°C"
+
+
+async def test_battery_class_reclassified_from_unit_in_sensor_config(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Device configs tagging voltage/current/Ah PIDs as 'battery' reclassify from unit."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    webhook_data = {
+        "autopid_data": {
+            "LV_V": 12.6,
+            "CUSTOM_CELL_V": 3.85,
+            "HV_CAPACITY": 98.5,
+            "SOC": 80,
+        },
+        "config": {
+            "LV_V": {"unit": "V", "class": "battery"},
+            "CUSTOM_CELL_V": {"unit": "V", "class": "battery"},
+            "HV_CAPACITY": {"unit": "Ah", "class": "battery"},
+            "SOC": {"unit": "%", "class": "battery"},
+        },
+    }
+
+    coordinator = mock_config_entry.runtime_data.coordinator
+    coordinator.handle_webhook_data(webhook_data)
+    async_dispatcher_send(hass, "wican", "test_webhook_id", webhook_data)
+    await hass.async_block_till_done()
+    await coordinator.async_request_refresh()
+    await hass.async_block_till_done()
+
+    lv_state = hass.states.get("sensor.wican_device_lv_v")
+    assert lv_state is not None
+    assert lv_state.attributes.get("device_class") == "voltage"
+
+    custom_state = hass.states.get("sensor.wican_device_custom_cell_v")
+    assert custom_state is not None
+    assert custom_state.attributes.get("device_class") == "voltage"
+
+    cap_state = hass.states.get("sensor.wican_device_hv_capacity")
+    assert cap_state is not None
+    assert cap_state.attributes.get("device_class") is None
+    assert cap_state.attributes.get("unit_of_measurement") == "Ah"
+
+    soc_state = hass.states.get("sensor.wican_device_soc")
+    assert soc_state is not None
+    assert soc_state.attributes.get("device_class") == "battery"
