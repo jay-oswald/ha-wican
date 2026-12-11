@@ -803,3 +803,101 @@ async def test_non_wican_products_exempt_from_firmware_minimum(
         )
         is None
     )
+
+
+async def test_manual_entry_placeholder_device_upgraded_in_place(
+    hass: HomeAssistant,
+    hass_client,
+) -> None:
+    """Learning device_id on first push upgrades the placeholder device without splitting."""
+    from homeassistant.helpers import device_registry as dr
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Manual Car",
+        data={
+            CONF_WEBHOOK_ID: "manual_upgrade_hook",
+            "host": "http://192.168.1.50",
+        },
+        unique_id="http://192.168.1.50",
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    dev_reg = dr.async_get(hass)
+    entry_devices = dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
+    assert len(entry_devices) == 1
+    assert (DOMAIN, entry.entry_id) in entry_devices[0].identifiers
+    placeholder_id = entry_devices[0].id
+
+    client = await hass_client()
+    resp = await client.post(
+        "/api/webhook/manual_upgrade_hook",
+        json={
+            "status": {"device_id": "abc123def456", "batt_voltage": "12.5V"},
+            "autopid_data": {"SOC": 80},
+            "config": {"SOC": {"unit": "%", "class": "battery"}},
+        },
+    )
+    assert resp.status in (200, 204)
+    await hass.async_block_till_done()
+
+    # Still a single device, now identified by device_id with no orphan placeholder.
+    devices = dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
+    assert len(devices) == 1
+    upgraded = devices[0]
+    assert upgraded.id == placeholder_id
+    assert (DOMAIN, entry.entry_id) not in upgraded.identifiers
+    assert (DOMAIN, "abc123def456") in upgraded.identifiers
+    assert upgraded.serial_number == "abc123def456"
+
+
+async def test_placeholder_upgrade_skips_collision(
+    hass: HomeAssistant,
+    hass_client,
+) -> None:
+    """In-place upgrade is skipped safely if another device already owns new_device_id."""
+    from homeassistant.helpers import device_registry as dr
+
+    other = MockConfigEntry(
+        domain=DOMAIN,
+        title="Other",
+        data={"device_id": "colliding_id", CONF_WEBHOOK_ID: "other_hook"},
+        unique_id="other_dev",
+    )
+    other.add_to_hass(hass)
+    dev_reg = dr.async_get(hass)
+    existing_dev = dev_reg.async_get_or_create(
+        config_entry_id=other.entry_id,
+        identifiers={(DOMAIN, "colliding_id")},
+        name="Other",
+    )
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Manual Collision",
+        data={
+            CONF_WEBHOOK_ID: "manual_collision_hook",
+            "host": "http://192.168.1.51",
+        },
+        unique_id="http://192.168.1.51",
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    client = await hass_client()
+    resp = await client.post(
+        "/api/webhook/manual_collision_hook",
+        json={"status": {"device_id": "colliding_id", "batt_voltage": "12.5V"}},
+    )
+    assert resp.status in (200, 204)
+    await hass.async_block_till_done()
+
+    # Original owner stays intact; placeholder was not overwritten with colliding id.
+    other_devices = dr.async_entries_for_config_entry(dev_reg, other.entry_id)
+    assert len(other_devices) == 1
+    assert other_devices[0].id == existing_dev.id
+    manual_devices = dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
+    assert any((DOMAIN, entry.entry_id) in d.identifiers for d in manual_devices)

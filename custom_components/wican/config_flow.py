@@ -106,18 +106,33 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return entry
         return None
 
+    def _entry_matching_device_id(
+        self, device_id: str,
+    ) -> config_entries.ConfigEntry | None:
+        """Find an existing entry that already learned this device_id from pushes."""
+        if not device_id:
+            return None
+        for entry in self._async_current_entries(include_ignore=False):
+            if entry.data.get("device_id") == device_id:
+                return entry
+        return None
+
     def _adopt_matching_entry(
         self,
         tokens: set[str],
         unique_id: str,
         connection_updates: dict[str, str],
+        *,
+        device_id: str = "",
     ) -> bool:
-        """Upgrade an address-matching entry to this discovery's unique_id.
+        """Upgrade a matching entry (by address or device_id) to this discovery's unique_id.
 
         Returns True when an existing entry adopted the discovery (the
         flow should abort as already configured).
         """
-        matching = self._entry_matching_address(tokens)
+        matching = self._entry_matching_address(tokens) or self._entry_matching_device_id(
+            device_id,
+        )
         if matching is None:
             return False
         self.hass.config_entries.async_update_entry(
@@ -295,7 +310,10 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         # connection URL rather than this MAC: adopt the stable MAC-based
         # unique_id on that entry instead of creating a duplicate.
         if self._adopt_matching_entry(
-            _address_tokens(hostname, host, host_ip), unique_id, connection_updates,
+            _address_tokens(hostname, host, host_ip),
+            unique_id,
+            connection_updates,
+            device_id=device_id,
         ):
             return self.async_abort(reason="already_configured")
 
