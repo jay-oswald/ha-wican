@@ -473,3 +473,30 @@ async def test_refresh_override_passes_on_what_it_is_given(
         call(False, scheduled=True, added_by_a_later_release=1),
         call(False, True),
     ]
+
+
+@pytest.mark.parametrize(
+    ("raw_uptime", "expected"),
+    [
+        ("00:00:00", 0),
+        ("01:00:00", 3600),
+        ("01:23:45", 5025),
+        ("0d 01:02:03", 3723),
+        ("2d 03:04:05", 183845),
+        ("3600", 3600),
+        (12345, 12345),
+        ("N/A", None),
+        ("garbage", None),
+        ("-5", None),
+        ("", None),
+    ],
+)
+def test_normalize_uptime_seconds(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    raw_uptime: str | int,
+    expected: int | None,
+) -> None:
+    """Firmware uptime strings and restored numeric values convert to seconds."""
+    coordinator = MeatPiDataUpdateCoordinator(hass, mock_config_entry)
+    assert coordinator.normalize_sensor_value("uptime", raw_uptime) == expected
