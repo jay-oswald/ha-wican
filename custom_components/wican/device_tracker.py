@@ -29,6 +29,7 @@ from .const import (
     MIN_GPS_LONGITUDE,
 )
 from .coordinator import MeatPiDataUpdateCoordinator
+from .entity import make_device_info
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -217,7 +218,7 @@ class MeatPiDeviceTrackerEntity(
         if info.get("device_id"):
             optional["serial_number"] = info.get("device_id")
 
-        return DeviceInfo(
+        return make_device_info(
             identifiers={(DOMAIN, device_id)},
             manufacturer=profile.manufacturer,
             model=info.get("hw_version") or profile.model,

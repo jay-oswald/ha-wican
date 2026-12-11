@@ -62,6 +62,15 @@ def async_add_once_reported(
     config_entry.async_on_unload(coordinator.async_add_listener(_async_add))
 
 
+# The device info's constructor, for a call that takes some of its keyword
+# arguments from a dictionary (the fields that are given only when known).
+# On a Home Assistant before 2026.12 the device info is a typed dictionary,
+# and mypy refuses keyword arguments from a plain dictionary there; from
+# 2026.12 on it is a dataclass and takes them. Called through this name, the
+# one call is clean under mypy on both.
+make_device_info: Callable[..., DeviceInfo] = DeviceInfo
+
+
 class MeatPiEntity(CoordinatorEntity[MeatPiDataUpdateCoordinator]):
     """Base entity using DataUpdateCoordinator."""
 
@@ -164,7 +173,7 @@ class MeatPiEntity(CoordinatorEntity[MeatPiDataUpdateCoordinator]):
         if info.get("device_id"):
             optional["serial_number"] = info.get("device_id")
 
-        return DeviceInfo(
+        return make_device_info(
             identifiers={(DOMAIN, device_id)},
             manufacturer=profile.manufacturer,
             model=info.get("hw_version") or profile.model,

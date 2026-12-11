@@ -8,7 +8,7 @@ from unittest.mock import patch
 from homeassistant.components.device_tracker import SourceType
 from homeassistant.const import STATE_HOME, STATE_NOT_HOME, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -17,6 +17,7 @@ from custom_components.wican.const import (
     CONF_HAS_REPORTED_GPS,
     DOMAIN,
 )
+from custom_components.wican.device_tracker import MeatPiDeviceTrackerEntity
 from custom_components.wican.devices import (
     DEVICE_TYPE_ESPNETLINK,
     DEVICE_TYPE_GENERIC,
@@ -437,6 +438,68 @@ async def test_tracker_device_info_matches_shared_entity_info(
     assert tracker_info["identifiers"] == {
         ("wican", entry.data.get("device_id") or entry.entry_id),
     }
+
+
+@pytest.mark.parametrize(
+    ("reported", "connections", "serial_number"),
+    [
+        (
+            {"mac": "aa:bb:cc:dd:ee:ff", "device_id": "test_device_123"},
+            {(dr.CONNECTION_NETWORK_MAC, "aa:bb:cc:dd:ee:ff")},
+            "test_device_123",
+        ),
+        ({}, set(), None),
+    ],
+    ids=["known", "not known yet"],
+)
+async def test_device_has_its_mac_address_and_serial_number_once_known(
+    hass: HomeAssistant,
+    gps_config_entry: MockConfigEntry,
+    reported: dict[str, str],
+    connections: set[tuple[str, str]],
+    serial_number: str | None,
+) -> None:
+    """The MAC address and the serial number reach the device registry.
+
+    Both are given to the device info when it is made, and only once the
+    device said them (pull request #125): setting them by key afterwards
+    stops working in Home Assistant 2027.12. An entry that has not heard
+    from its device has a device without them, not one with empty values.
+    """
+    data = {
+        key: value
+        for key, value in gps_config_entry.data.items()
+        if key != "device_id"
+    }
+    entry = MockConfigEntry(
+        domain=gps_config_entry.domain,
+        title=gps_config_entry.title,
+        data={**data, **reported},
+        options=gps_config_entry.options,
+        unique_id=gps_config_entry.unique_id,
+    )
+    entry.add_to_hass(hass)
+    with patch(
+        "custom_components.wican._async_register_webhook_on_device",
+        return_value=True,
+    ):
+        await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+    # The tracker (made at setup for a WiCAN PRO) and every other entity
+    # register the one device.
+    assert er.async_get(hass).async_get_entity_id(
+        "device_tracker", DOMAIN, f"{entry.entry_id}_device_tracker",
+    )
+    devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert len(devices) == 1
+    assert devices[0].connections == connections
+    assert devices[0].serial_number == serial_number
+
+    tracker_info = MeatPiDeviceTrackerEntity(entry).device_info
+    if reported:
+        assert tracker_info["connections"] == connections
+        assert tracker_info["serial_number"] == serial_number
 
 
 async def test_device_tracker_restore_rejects_out_of_range_coordinates(
