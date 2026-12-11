@@ -12,6 +12,9 @@
       },
       "uptime": {
         "default": "mdi:clock-outline"
+      },
+      "last_seen": {
+        "default": "mdi:clock-outline"
       }
     },
     "binary_sensor": {

@@ -612,7 +612,7 @@ class MeatPiLastSeenSensorEntity(MeatPiEntity, RestoreSensor):
             config_entry,
             MeatPiSensorEntityDescription(
                 key=LAST_SEEN_KEY,
-                name="Last seen",
+                translation_key=LAST_SEEN_KEY,
                 device_class=SensorDeviceClass.TIMESTAMP,
                 entity_category=EntityCategory.DIAGNOSTIC,
             ),
