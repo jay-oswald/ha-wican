@@ -72,7 +72,10 @@ async def test_sensor_states_update_from_webhook(
 
     uptime_state = hass.states.get("sensor.wican_device_uptime")
     assert uptime_state is not None
-    assert uptime_state.state == "01:00:00"
+    assert uptime_state.state == "3600"
+    assert uptime_state.attributes.get("unit_of_measurement") == "s"
+    assert uptime_state.attributes.get("device_class") == "duration"
+    assert uptime_state.attributes.get("state_class") == "measurement"
 
 
 async def test_pid_sensor_entities_created(

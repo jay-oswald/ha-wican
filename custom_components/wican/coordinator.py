@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 import logging
 from math import isfinite
+import re
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import MAX_LENGTH_STATE_STATE, Platform
@@ -38,6 +39,26 @@ if TYPE_CHECKING:
     from . import MeatPiConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
+
+# Matches firmware uptime strings like "01:23:45" or "2d 03:04:05".
+_UPTIME_RE = re.compile(r"^(?:(\d+)d\s+)?(\d+):(\d{2}):(\d{2})$")
+
+
+def _parse_uptime_seconds(raw_value: str) -> int | None:
+    """Parse a firmware uptime string or numeric seconds string into seconds."""
+    stripped = raw_value.strip()
+    match = _UPTIME_RE.match(stripped)
+    if match is not None:
+        days = int(match.group(1)) if match.group(1) is not None else 0
+        return (
+            days * 86400
+            + int(match.group(2)) * 3600
+            + int(match.group(3)) * 60
+            + int(match.group(4))
+        )
+    if stripped.isdigit():
+        return int(stripped)
+    return None
 
 # WiCAN is push-based via webhooks, so we don't need frequent polling
 # This is just for fallback/health check
@@ -450,6 +471,9 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         raw_value, numeric_part,
                     )
                     return raw_value
+
+        if key == "uptime":
+            return _parse_uptime_seconds(raw_value)
 
         # Generic numeric string conversion
         cleaned = raw_value.replace(".", "", 1).replace("-", "", 1)
