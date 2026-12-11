@@ -180,11 +180,17 @@ def _resolve_energy_device_class(
 
 
 def _get_pid_state_class(
-    unit: str | None,
     device_class: SensorDeviceClass | None,
     pid_key: str,
 ) -> SensorStateClass | None:
-    """Determine the state_class for a PID sensor once proven numeric."""
+    """Determine the state_class for a PID sensor once proven numeric.
+
+    A number without a unit and without a class (the number of the cell
+    with the lowest voltage, a count) is a measurement like any other. Home
+    Assistant keeps statistics for a sensor that had a state class, and on
+    an install that has them a sensor that lost it is a repair issue of the
+    recorder ("no longer has a state class"), one for every such sensor.
+    """
     if device_class in NON_NUMERIC_DEVICE_CLASSES:
         return None
     hint = (
@@ -192,8 +198,6 @@ def _get_pid_state_class(
         if get_param_state_class(pid_key) == "total_increasing"
         else None
     )
-    if device_class is None and unit is None and hint is None:
-        return None
     if hint is not None:
         allowed = (
             DEVICE_CLASS_STATE_CLASSES.get(device_class)
@@ -323,7 +327,7 @@ def _build_pid_entity_description(
     # Home Assistant's spelling ("degC" is its "°C").
     unit = home_assistant_unit(_get_pid_unit(pid_key, config.get("unit")))
     device_class = _normalize_device_class(config.get("class"), unit, pid_key)
-    state_class = _get_pid_state_class(unit, device_class, pid_key)
+    state_class = _get_pid_state_class(device_class, pid_key)
     icon = _get_pid_icon(pid_key, device_class)
     # Drop any device_class that does not accept the resolved state_class.
     # Unknown PIDs tagged "energy" or "volume" stay MEASUREMENT and drop their
@@ -1017,9 +1021,9 @@ class MeatPiPidSensorEntity(MeatPiEntity, RestoreSensor):
         """Return the description's state_class once the PID has proven numeric.
 
         PID values are usually numbers (rpm, temperature) but can be text
-        (gear position, VIN) or dimensionless indices/bitfields. Latching
-        state_class on the first numeric value keeps long-term statistics for
-        numeric sensors while leaving text and dimensionless PIDs clean.
+        (gear position, VIN). Latching state_class on the first numeric
+        value keeps long-term statistics for numeric PIDs while letting text
+        PIDs work instead of failing every state write.
         """
         if self._numeric_seen:
             return self.entity_description.state_class

@@ -499,7 +499,7 @@ async def test_class_that_is_only_a_total_is_dropped(
             14,
             {"unit": "none", "class": "none"},
             None,
-            None,
+            "measurement",
         ),
     ],
 )
@@ -512,7 +512,12 @@ async def test_lifetime_counters_energy_levels_and_dimensionless_pids(
     expected_class: str | None,
     expected_state_class: str | None,
 ) -> None:
-    """Lifetime counters keep total_increasing, energy levels map to energy_storage, and dimensionless PIDs have no state_class."""
+    """Lifetime counters keep total_increasing, energy levels map to energy_storage.
+
+    A number without a unit stays a measurement: an install that has
+    statistics for it would get a repair issue of the recorder for a sensor
+    that lost its state class.
+    """
     await device.async_setup()
     await device.push_and_settle(
         {**device.status(), **device.pids({pid_key: value}, {pid_key: cfg})},

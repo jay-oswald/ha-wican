@@ -51,7 +51,7 @@ WiCAN adapter with the following entities:
 |---|---|---|
 | `sensor` | Battery Voltage | Vehicle battery voltage reported by the device. |
 | `sensor` | WiFi Mode, VPN Status, Uptime | Diagnostic sensors about the device itself. Uptime is a duration in seconds: choose hours or days in the entity's settings. Earlier versions showed the device's text (`01:23:45`), so an automation or a template that read that text has to compare seconds now. |
-| `sensor` | Dynamic PID sensors | One sensor per OBD-II PID configured on the device (e.g. speed, coolant temperature, state of charge). Created automatically as data arrives. High-volume per-cell battery voltages are created **disabled by default**. |
+| `sensor` | Dynamic PID sensors | One sensor per OBD-II PID configured on the device (e.g. speed, coolant temperature, state of charge). Created automatically as data arrives. High-volume per-cell battery voltages are created **disabled by default**. A value that only counts up (`ODOMETER`, `KWH_CHARGED`, `KWH_DISCHARGED`, `HV_AH_CHARGED`, `HV_AH_DISCHARGED`, `DIST_SINCE_FULL_CHARGE`) is a total, so the energy charged can be added to the Energy dashboard; every other number is a measurement. |
 | `binary_sensor` | ECU Online | Whether the vehicle ECU is currently responding. |
 | `binary_sensor` | Bluetooth Enabled | Diagnostic BLE status. |
 | `binary_sensor` | Connected | Whether the device is currently sending data. Always available: it turns off when the device goes quiet (asleep, out of Wi-Fi range) and back on with the next push. |
@@ -336,7 +336,11 @@ What to expect:
 - **Statistics** appear at **hourly resolution** (mean/min/max per hour).
   This matches Home Assistant's permanent history layer: even
   live-recorded data is reduced to hourly statistics after the recorder
-  retention window (default 10 days).
+  retention window (default 10 days). A sensor that is a total (the
+  odometer, the energy charged) has a sum in place of a mean: its hours
+  of the drive are not filled in, and the sum goes on from the first
+  value the device sends when it is back. Its states are written as
+  those of every other sensor.
 - **History** shows the drive as soon as the car is home: a point whenever
   a value changed, at most one a second per sensor unless the
   option **History detail** says otherwise (0 = every change, see
