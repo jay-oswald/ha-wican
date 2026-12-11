@@ -219,6 +219,9 @@ class _Target:
     logged_unit: str | None  # the unit of the device's values
     decimals: int = PID_VALUE_DECIMALS  # of a state written for it
     state_class: SensorStateClass | None = SensorStateClass.MEASUREMENT
+    # A binary sensor (an on/off value of the car): its states are written
+    # as on and off, and it has no statistics.
+    on_off: bool = False
 
 
 @dataclass(slots=True)
@@ -1024,6 +1027,11 @@ class HistorySync:
                 by_name.setdefault(name, []).append((ts, value))
         series: list[StateSeries] = []
         for name, target in self._resolve_entities(list(by_name)).items():
+            if target.on_off:
+                series.append(
+                    StateSeries(target.entity_id, by_name[name], float, 0, on_off=True),
+                )
+                continue
             convert = unit_converter(target.logged_unit, target.unit)
             if convert is not None:
                 series.append(
@@ -1291,7 +1299,10 @@ class HistorySync:
         """Map logged names to the sensors they fill.
 
         A PID name fills the PID sensor of that name; ``device.<key>`` the
-        status sensor of that key. Names without a sensor are left out.
+        status sensor of that key. An on/off value of the car is a binary
+        sensor (binary_sensor.py): its name fills that one, with states
+        only, a binary sensor having no statistics. Names without a sensor
+        are left out.
         """
         registry = er.async_get(self._hass)
         resolved: dict[str, _Target] = {}
@@ -1305,6 +1316,15 @@ class HistorySync:
             )
             entity_id = registry.async_get_entity_id("sensor", DOMAIN, unique_id)
             if entity_id is None:
+                binary_id = (
+                    registry.async_get_entity_id("binary_sensor", DOMAIN, unique_id)
+                    if device_key is None
+                    else None
+                )
+                if binary_id is not None:
+                    resolved[name] = _Target(
+                        binary_id, None, None, 0, None, on_off=True,
+                    )
                 continue
             registry_entry = registry.async_get(entity_id)
             unit = (
