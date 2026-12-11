@@ -81,6 +81,9 @@
       },
       "uptime": {
         "name": "Uptime"
+      },
+      "last_seen": {
+        "name": "Last seen"
       }
     },
     "binary_sensor": {

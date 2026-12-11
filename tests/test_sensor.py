@@ -465,3 +465,10 @@ async def test_static_entities_use_translated_names(
     ble = hass.states.get("binary_sensor.wican_device_bluetooth_enabled")
     assert ble is not None
     assert ble.attributes["friendly_name"] == "WiCAN Device Bluetooth Enabled"
+
+    last_seen = hass.states.get("sensor.wican_device_last_seen")
+    assert last_seen is not None
+    assert last_seen.attributes["friendly_name"] == "WiCAN Device Last seen"
+    reg = er.async_get(hass).async_get("sensor.wican_device_last_seen")
+    assert reg is not None
+    assert reg.translation_key == "last_seen"
