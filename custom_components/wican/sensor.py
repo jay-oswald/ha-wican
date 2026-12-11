@@ -48,6 +48,8 @@ from .pid_config import (
 )
 
 if TYPE_CHECKING:
+    from typing import Final
+
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
     from . import MeatPiConfigEntry
@@ -55,6 +57,35 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 PARALLEL_UPDATES = 0
+
+# How many decimals to display, per device class. Unit conversions (km -> mi,
+# °C -> °F) run after native_value rounding, and integral doubles lose their
+# fraction in firmware JSON (345 vs 345.00 V). Voltage keeps two decimals so
+# per-cell HV differences stay visible. Sensors without a device class are left
+# alone because units like rpm or cell indices have no sensible blanket default.
+_DEFAULT_PRECISION: Final[dict[SensorDeviceClass, int]] = {
+    SensorDeviceClass.ATMOSPHERIC_PRESSURE: 0,
+    SensorDeviceClass.BATTERY: 1,
+    SensorDeviceClass.CURRENT: 1,
+    SensorDeviceClass.DISTANCE: 1,
+    SensorDeviceClass.DURATION: 0,
+    SensorDeviceClass.ENERGY: 2,
+    SensorDeviceClass.ENERGY_STORAGE: 2,
+    SensorDeviceClass.FREQUENCY: 0,
+    SensorDeviceClass.POWER: 2,
+    SensorDeviceClass.POWER_FACTOR: 1,
+    SensorDeviceClass.PRESSURE: 0,
+    SensorDeviceClass.SPEED: 0,
+    SensorDeviceClass.TEMPERATURE: 1,
+    SensorDeviceClass.VOLTAGE: 2,
+}
+
+
+def _get_pid_precision(device_class: SensorDeviceClass | None) -> int | None:
+    """Return suggested display precision for a PID sensor's device class."""
+    if device_class is None:
+        return None
+    return _DEFAULT_PRECISION.get(device_class)
 
 
 def _get_pid_unit(pid_key: str, config_unit: str | None = None) -> str | None:
@@ -259,6 +290,8 @@ def _build_pid_entity_description(
             )
             device_class = None
 
+    precision = _get_pid_precision(device_class)
+
     _LOGGER.debug(
         "PID sensor %s described with unit=%s, device_class=%s, icon=%s",
         pid_key, unit, device_class, icon,
@@ -269,6 +302,7 @@ def _build_pid_entity_description(
         name=pid_key,
         device_class=device_class,
         native_unit_of_measurement=unit,
+        suggested_display_precision=precision,
         icon=icon,
         entity_category=EntityCategory.DIAGNOSTIC,
         entity_registry_enabled_default=_pid_enabled_by_default(pid_key),
