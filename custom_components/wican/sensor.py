@@ -78,8 +78,15 @@ def _get_pid_unit(pid_key: str, config_unit: str | None = None) -> str | None:
     if not isinstance(config_unit, str) or len(config_unit) > MAX_PID_CONFIG_FIELD_LENGTH:
         config_unit = None
 
-    # Normalize "none" and empty string to actual None
-    if config_unit in ("none", ""):
+    # Normalize placeholder strings (case-insensitively) to None so params.json
+    # can supply the unit, while keeping explicit "Encoded" bitfields as-is so
+    # home_assistant_unit() clears them without overriding from params.json.
+    if config_unit is not None and config_unit.strip().lower() in (
+        "",
+        "none",
+        "n/a",
+        "-",
+    ):
         config_unit = None
 
     # If device provided a valid unit, use it
