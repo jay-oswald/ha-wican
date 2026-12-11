@@ -37,13 +37,31 @@ _SENSOR_TABLES: Final[tuple[str, ...]] = ("pids", "filters")
 _UNIT_SPELLINGS: Final[dict[str, str | None]] = {
     "degc": "°C",
     "degf": "°F",
+    "degk": "K",
     "deg": "°",
     "grams/sec": "g/s",
     "seconds": "s",
+    "sec": "s",
     "minutes": "min",
+    "mins": "min",
     "hours": "h",
+    "hour": "h",
     "volts": "V",
+    "volt": "V",
+    "millivolts": "mV",
+    "amps": "A",
+    "amp": "A",
+    "milliamps": "mA",
+    "watts": "W",
+    "watt": "W",
+    "kilowatts": "kW",
+    "kph": "km/h",
+    "km/hr": "km/h",
     "encoded": None,
+    "none": None,
+    "n/a": None,
+    "-": None,
+    "": None,
 }
 
 
@@ -51,7 +69,8 @@ def home_assistant_unit(unit: str | None) -> str | None:
     """Return a unit in Home Assistant's spelling; others stay as they are."""
     if unit is None:
         return None
-    return _UNIT_SPELLINGS.get(unit.strip().lower(), unit)
+    stripped = unit.strip()
+    return _UNIT_SPELLINGS.get(stripped.lower(), stripped)
 
 
 def trimmed_pid_config(config: Any) -> dict[str, str]:
