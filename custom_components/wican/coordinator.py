@@ -8,9 +8,10 @@ from math import isfinite
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import MAX_LENGTH_STATE_STATE, Platform
-from homeassistant.core import callback
+from homeassistant.core import CALLBACK_TYPE, HassJob, HassJobType, callback
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.restore_state import async_get as async_get_restore_state
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -82,6 +83,7 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._data_gaps: list[tuple[float, float]] = []
         self._key_cap_warned = False
         self._keep_last_values = self._keep_last_values_option()
+        self._staleness_unsub: CALLBACK_TYPE | None = None
 
         super().__init__(
             hass,
@@ -127,13 +129,55 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     @callback
-    def async_options_updated(self) -> None:
-        """Apply a changed keep-last-values option right away.
+    def _cancel_staleness_timer(self) -> None:
+        """Cancel any scheduled one-shot staleness health check."""
+        if self._staleness_unsub is not None:
+            self._staleness_unsub()
+            self._staleness_unsub = None
 
-        Entities only render on coordinator notifications, so a device that
-        is away would keep showing the old choice until its next push.
-        Notify them when (and only when) the option actually changed.
+    @callback
+    def _async_staleness_timeout(self, _now: datetime) -> None:
+        """Run the staleness check when the threshold window expires."""
+        self._staleness_unsub = None
+        self.hass.async_create_task(self.async_refresh())
+
+    @callback
+    def _schedule_staleness_check(self) -> None:
+        """Schedule a one-shot refresh right after the staleness threshold.
+
+        DataUpdateCoordinator.async_set_updated_data() resets the periodic
+        refresh to UPDATE_INTERVAL (300 s), which delays offline detection
+        well past staleness_threshold() (e.g. 120 s at post_interval=15 s).
         """
+        self._cancel_staleness_timer()
+        if (
+            self._shutdown_requested
+            or self._last_push is None
+            or not self.last_update_success
+        ):
+            return
+        remaining = (
+            self.staleness_threshold()
+            - (dt_util.utcnow() - self._last_push).total_seconds()
+        )
+        delay = max(remaining + 0.5, 0.5)
+        job = HassJob(
+            self._async_staleness_timeout,
+            f"{self.name} staleness check",
+            job_type=HassJobType.Callback,
+            cancel_on_shutdown=True,
+        )
+        self._staleness_unsub = async_call_later(self.hass, delay, job)
+
+    async def async_shutdown(self) -> None:
+        """Cancel pending staleness timer alongside base coordinator shutdown."""
+        self._cancel_staleness_timer()
+        await super().async_shutdown()
+
+    @callback
+    def async_options_updated(self) -> None:
+        """Apply changed options (keep-last-values and staleness threshold)."""
+        self._schedule_staleness_check()
         keep_last_values = self._keep_last_values_option()
         if keep_last_values == self._keep_last_values:
             return
@@ -268,6 +312,7 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.async_restore_last_push()
         # Initialize with empty data - webhook pushes will populate it
         await self.async_refresh()
+        self._schedule_staleness_check()
 
     def handle_webhook_data(self, data: dict[str, Any]) -> bool:
         """Handle incoming webhook data.
@@ -335,6 +380,7 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "Unexpected error while notifying entities of new WiCAN data",
             )
 
+        self._schedule_staleness_check()
         return resumed_after_gap
 
     def _validate_device_identity(self, data: dict[str, Any]) -> None:
