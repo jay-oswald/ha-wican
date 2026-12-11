@@ -33,7 +33,6 @@ from .const import (
     LAST_SEEN_KEY,
     MAX_DYNAMIC_PID_SENSORS,
     MAX_PID_CONFIG_FIELD_LENGTH,
-    MAX_PID_KEY_LENGTH,
     PID_VALUE_DECIMALS,
     SLEEP_STATE_ASLEEP,
     SLEEP_STATE_KEY,
@@ -46,13 +45,19 @@ from .param_loader import (
     get_param_state_class,
     get_param_unit,
     infer_device_class_from_unit,
+    is_binary_sensor,
     is_valid_class_unit_combo,
     is_valid_device_class,
 )
 from .pid_config import (
-    PidConfigTables,
+    PID_CONFIG_TABLES,
+    cleanup_entry_pid_state,
+    get_pid_config_tables,
     home_assistant_unit,
-    trimmed_pid_config as _trimmed_pid_config,
+    is_usable_pid_key as _is_usable_pid_key,
+    persist_pid_entities,
+    register_pid_key,
+    trimmed_pid_config as _trimmed_pid_config,  # noqa: F401
 )
 from .sleep import sleep_state
 
@@ -337,15 +342,6 @@ def _pid_enabled_by_default(pid_key: str) -> bool:
     return _HIGH_VOLUME_PID_PATTERN.match(pid_key) is None
 
 
-def _is_usable_pid_key(pid_key: Any) -> bool:
-    """Return True when a device-reported PID key can back a real entity."""
-    return (
-        isinstance(pid_key, str)
-        and bool(pid_key.strip())
-        and len(pid_key) <= MAX_PID_KEY_LENGTH
-    )
-
-
 def _build_pid_entity_description(
     pid_key: str,
     config: Any,
@@ -424,10 +420,6 @@ def _coerce_numeric_value(value: Any) -> int | float | None:
 
 DYNAMIC_PID_SENSORS: dict[str, dict[str, MeatPiPidSensorEntity]] = {}
 
-# What each loaded entry's device has said about its PID sensors (the
-# config section of its pushes), kept between pushes: see pid_config.py.
-PID_CONFIG_TABLES: dict[str, PidConfigTables] = {}
-
 # The fix's coordinates are sensors too, and every decimal of a degree
 # counts (the fifth is a metre).
 _UNROUNDED_PID_KEYS: frozenset[str] = frozenset({"gps_latitude", "gps_longitude"})
@@ -457,13 +449,14 @@ def _discover_new_pid_entities(
     """Create entities for PID keys not seen before, respecting the cap."""
     new_entities: list[MeatPiPidSensorEntity] = []
     for pid_key in pid_data:
-        if pid_key in sensors:
+        if pid_key in sensors or is_binary_sensor(pid_key):
             continue
         if not _is_usable_pid_key(pid_key):
             _LOGGER.debug("Ignoring unusable PID key from device: %r", pid_key)
             continue
-        # sensors already includes the entities created this round.
-        if len(sensors) >= MAX_DYNAMIC_PID_SENSORS:
+        if not register_pid_key(
+            config_entry.entry_id, pid_key, limit=MAX_DYNAMIC_PID_SENSORS,
+        ):
             _warn_pid_cap_once(config_entry.entry_id)
             break
         entity_description = _build_pid_entity_description(
@@ -473,27 +466,6 @@ def _discover_new_pid_entities(
         new_entities.append(entity)
         sensors[pid_key] = entity
     return new_entities
-
-
-def _persist_pid_entities(
-    hass: HomeAssistant,
-    config_entry: MeatPiConfigEntry,
-    sensors: dict[str, MeatPiPidSensorEntity],
-    pid_config: dict[str, Any],
-) -> None:
-    """Persist the known PID keys and their trimmed config in the entry."""
-    stored_config = config_entry.data.get("config", {})
-    existing_config = dict(stored_config) if isinstance(stored_config, dict) else {}
-    for pid_key in sensors:
-        # Refresh stored config for every known PID (a changed unit or class
-        # takes effect after reload), but only for keys that actually back an
-        # entity so junk keys never reach storage.
-        if pid_key in pid_config:
-            existing_config[pid_key] = _trimmed_pid_config(pid_config[pid_key])
-    new_data = dict(config_entry.data)
-    new_data["pid_keys"] = list(sensors.keys())
-    new_data["config"] = existing_config
-    hass.config_entries.async_update_entry(config_entry, data=new_data)
 
 
 def _build_catalog_sensor_description(
@@ -621,11 +593,11 @@ async def async_setup_entry(  # noqa: C901
     _async_setup_reported_sensors(hass, config_entry, async_add_entities)
 
     DYNAMIC_PID_SENSORS[config_entry.entry_id] = {}
-    PID_CONFIG_TABLES[config_entry.entry_id] = PidConfigTables()
+    get_pid_config_tables(config_entry.entry_id)
 
     def _cleanup_dynamic_state() -> None:
         DYNAMIC_PID_SENSORS.pop(config_entry.entry_id, None)
-        PID_CONFIG_TABLES.pop(config_entry.entry_id, None)
+        cleanup_entry_pid_state(config_entry.entry_id)
         _PID_CAP_WARNED.discard(config_entry.entry_id)
 
     config_entry.async_on_unload(_cleanup_dynamic_state)
@@ -643,6 +615,8 @@ async def async_setup_entry(  # noqa: C901
         if not _is_usable_pid_key(pid_key):
             _LOGGER.debug("Skipping unusable stored PID key: %r", pid_key)
             continue
+        if is_binary_sensor(pid_key) or not register_pid_key(config_entry.entry_id, pid_key):
+            continue
         entity_description = _build_pid_entity_description(
             pid_key, pid_config.get(pid_key, {}),
         )
@@ -653,25 +627,18 @@ async def async_setup_entry(  # noqa: C901
         async_add_entities(restored_entities)
 
     async def _async_process_pid_update(data: dict[str, Any]) -> None:
-        if not isinstance(data, dict):
-            return
-
-        # The platform may have been unloaded between dispatch and this task.
         sensors = DYNAMIC_PID_SENSORS.get(config_entry.entry_id)
         tables = PID_CONFIG_TABLES.get(config_entry.entry_id)
-        if sensors is None or tables is None:
+        if not isinstance(data, dict) or sensors is None or tables is None:
             return
-
         # A v6 device sends its config after a registration and when a
         # table changed, mostly in a push without a single value: it is
         # taken whenever it comes and used when a PID's first value does.
         config_pushed = tables.update(data.get("config"))
-        pid_data = data.get("autopid_data", {})
-        if not isinstance(pid_data, dict):
-            pid_data = {}
+        raw_pid_data = data.get("autopid_data")
+        pid_data = raw_pid_data if isinstance(raw_pid_data, dict) else {}
         if not pid_data and not (config_pushed and sensors):
             return
-
         pid_config = tables.sensors()
         new_entities = _discover_new_pid_entities(
             config_entry, sensors, pid_data, pid_config,
@@ -681,17 +648,15 @@ async def async_setup_entry(  # noqa: C901
         # Persist on every PID push, not only when a new PID appeared: a
         # corrected unit/class on an already-known PID must survive a
         # restart too. async_update_entry is a no-op when nothing changed.
-        _persist_pid_entities(hass, config_entry, sensors, pid_config)
+        persist_pid_entities(hass, config_entry, pid_config)
 
+    @callback
     def handle_pid_update(webhook_id: str, data: dict[str, Any]) -> None:
         # IMPORTANT: multiple WiCAN entries share the same dispatcher signal.
         # Filter by this entry's webhook_id to avoid cross-device entity creation.
         if webhook_id != config_entry.runtime_data.webhook_id:
             return
-        hass.loop.call_soon_threadsafe(
-            hass.async_create_task,
-            _async_process_pid_update(data),
-        )
+        hass.async_create_task(_async_process_pid_update(data))
 
     # Connect the dispatcher signal to handle_pid_update
     unsub = async_dispatcher_connect(hass, DOMAIN, handle_pid_update)
