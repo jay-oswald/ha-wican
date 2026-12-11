@@ -50,7 +50,7 @@ WiCAN adapter with the following entities:
 | Platform | Entity | Description |
 |---|---|---|
 | `sensor` | Battery Voltage | Vehicle battery voltage reported by the device. |
-| `sensor` | WiFi Mode, VPN Status, Uptime | Diagnostic sensors about the device itself. |
+| `sensor` | WiFi Mode, VPN Status, Uptime | Diagnostic sensors about the device itself. Uptime is a duration in seconds: choose hours or days in the entity's settings. Earlier versions showed the device's text (`01:23:45`), so an automation or a template that read that text has to compare seconds now. |
 | `sensor` | Dynamic PID sensors | One sensor per OBD-II PID configured on the device (e.g. speed, coolant temperature, state of charge). Created automatically as data arrives. High-volume per-cell battery voltages are created **disabled by default**. |
 | `binary_sensor` | ECU Online | Whether the vehicle ECU is currently responding. |
 | `binary_sensor` | Bluetooth Enabled | Diagnostic BLE status. |
