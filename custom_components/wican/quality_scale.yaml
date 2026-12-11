@@ -97,9 +97,9 @@ rules:
   docs-configuration-parameters:
     status: done
     comment: >
-      README documents the Post Interval, history-backfill and
-      keep-last-values options (defaults, ranges, effects) plus a dedicated
-      history-backfill section.
+      README documents the Post Interval, history-backfill,
+      keep-last-values and release-definitions options (defaults, ranges,
+      effects) plus a dedicated history-backfill section.
   docs-installation-parameters:
     status: done
     comment: README documents the manual setup inputs (mdns, host).
@@ -225,7 +225,8 @@ rules:
       translation_domain + translation_key with matching entries under
       exceptions (device_mismatch, firmware download/upload/version,
       update_in_progress, device_unreachable, api_not_available,
-      api_command_failed, definitions_refresh_failed). Config-flow abort
+      api_command_failed, definitions_refresh_failed,
+      definitions_follow_release). Config-flow abort
       reasons (no_url_available, no_host, not_wican) are translated under
       config.abort.
   icon-translations:
