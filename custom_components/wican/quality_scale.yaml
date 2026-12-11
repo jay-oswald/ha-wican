@@ -262,7 +262,13 @@ rules:
     status: exempt
     comment: >
       One device per config entry, removed with the entry; no multi-device
-      enumeration to prune.
+      enumeration to prune. An entry added by hand has a placeholder device
+      until its adapter says its id. The placeholder takes the id in place,
+      at that push or, for an entry of an earlier release, at the next
+      setup. The empty placeholder an earlier release left beside the
+      device's own entry is removed at setup, and the area, the name and
+      the labels the user gave it are kept (test_init.py,
+      test_remove_device.py).
 
   # Platinum
   async-dependency:

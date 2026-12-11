@@ -32,7 +32,11 @@ from homeassistant.loader import async_get_integration
 from pathlib import Path
 from homeassistant.core import ServiceCall, ServiceResponse, SupportsResponse, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import config_validation as cv, device_registry as dr
+from homeassistant.helpers import (
+    config_validation as cv,
+    device_registry as dr,
+    entity_registry as er,
+)
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -605,6 +609,65 @@ def _upgrade_placeholder_device(
         placeholder.id,
         new_identifiers=updated_identifiers,
         serial_number=new_device_id,
+    )
+
+
+def _settle_placeholder_device(hass: HomeAssistant, entry: MeatPiConfigEntry) -> None:
+    """Give the placeholder device of an entry that knows its device the id.
+
+    Called at setup, before the platforms register their entities. An entry
+    that learned its device's id before the placeholder was upgraded at that
+    push (an earlier release) still has the placeholder, and its entities
+    would register under a second device now and leave the first one empty.
+    """
+    device_id = entry.data.get("device_id")
+    if isinstance(device_id, str) and device_id:
+        _upgrade_placeholder_device(hass, entry, device_id)
+
+
+def _remove_leftover_placeholder_device(
+    hass: HomeAssistant,
+    entry: MeatPiConfigEntry,
+) -> None:
+    """Remove the empty placeholder device of an entry that split into two.
+
+    An earlier release left an entry added by hand with two devices: the
+    placeholder named by the entry, and one named by the device's id. Every
+    entity registers under the second one, so once the platforms are set up
+    the placeholder has nothing on it and stays on the page for good.
+
+    Called at setup, after the platforms. A placeholder that still has an
+    entity (one that no platform has registered again yet) is left alone.
+    The area, the name and the labels the user gave the placeholder move to
+    the device that stays, where that one has none of its own.
+    """
+    device_id = entry.data.get("device_id")
+    if not isinstance(device_id, str) or not device_id:
+        return
+    dev_reg = dr.async_get(hass)
+    placeholder = _find_device_by_identifier(dev_reg, (DOMAIN, entry.entry_id))
+    device = _find_device_by_identifier(dev_reg, (DOMAIN, device_id))
+    if placeholder is None or device is None or placeholder.id == device.id:
+        return
+    if er.async_entries_for_device(
+        er.async_get(hass), placeholder.id, include_disabled_entities=True,
+    ):
+        return
+
+    given_by_user: dict[str, Any] = {}
+    if placeholder.area_id and not device.area_id:
+        given_by_user["area_id"] = placeholder.area_id
+    if placeholder.name_by_user and not device.name_by_user:
+        given_by_user["name_by_user"] = placeholder.name_by_user
+    if placeholder.labels and not device.labels:
+        given_by_user["labels"] = set(placeholder.labels)
+    if given_by_user:
+        dev_reg.async_update_device(device.id, **given_by_user)
+
+    dev_reg.async_remove_device(placeholder.id)
+    _LOGGER.info(
+        "Removed the empty second device entry of %s, left by an earlier release",
+        entry.title,
     )
 
 
@@ -1435,7 +1498,13 @@ async def async_setup_entry(  # noqa: C901, PLR0915
         # registrations
         _normalize_connection_urls(hass, entry)
 
+        # One device per entry, also for an entry that an earlier release
+        # left with a placeholder device beside the device's own.
+        _settle_placeholder_device(hass, entry)
+
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+
+        _remove_leftover_placeholder_device(hass, entry)
 
         _schedule_webhook_registration(hass, entry)
 
