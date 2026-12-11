@@ -558,6 +558,56 @@ def _react_to_version_changes(
         _check_minimum_firmware(hass, entry)
 
 
+def _find_device_by_identifier(
+    dev_reg: dr.DeviceRegistry,
+    identifier: tuple[str, str],
+) -> dr.DeviceEntry | None:
+    """Look up a device by identifier across HA versions without deprecation warnings."""
+    get_devices = getattr(dev_reg, "async_get_devices", None)
+    if get_devices is not None:
+        matches: list[dr.DeviceEntry] = get_devices(identifiers={identifier})
+        return matches[0] if matches else None
+    return dev_reg.async_get_device(identifiers={identifier})
+
+
+def _upgrade_placeholder_device(
+    hass: HomeAssistant,
+    entry: MeatPiConfigEntry,
+    new_device_id: str,
+) -> None:
+    """Upgrade a manual entry's placeholder device identifier in-place.
+
+    Before the first push arrives, a manually added entry has no device_id,
+    so its entities register under (DOMAIN, entry.entry_id). Updating that
+    device's identifier to (DOMAIN, new_device_id) in-place prevents
+    subsequent dynamic PID entities from creating a second split device.
+    """
+    if new_device_id == entry.entry_id:
+        return
+    dev_reg = dr.async_get(hass)
+    placeholder_id = (DOMAIN, entry.entry_id)
+    placeholder = next(
+        (
+            device
+            for device in dr.async_entries_for_config_entry(dev_reg, entry.entry_id)
+            if placeholder_id in device.identifiers
+        ),
+        None,
+    )
+    if placeholder is None:
+        return
+    if _find_device_by_identifier(dev_reg, (DOMAIN, new_device_id)) is not None:
+        return
+    updated_identifiers = (placeholder.identifiers - {placeholder_id}) | {
+        (DOMAIN, new_device_id),
+    }
+    dev_reg.async_update_device(
+        placeholder.id,
+        new_identifiers=updated_identifiers,
+        serial_number=new_device_id,
+    )
+
+
 def _persist_device_reported_info(
     hass: HomeAssistant,
     entry: MeatPiConfigEntry,
@@ -582,6 +632,7 @@ def _persist_device_reported_info(
     if not device_info_fields:
         return
 
+    had_device_id = bool(entry.data.get("device_id"))
     new_data, data_changed, connection_field_changed = _merge_device_fields(
         entry, device_info_fields,
     )
@@ -604,6 +655,10 @@ def _persist_device_reported_info(
             entry.runtime_data.device_profile = get_profile(inferred_type)
 
     hass.config_entries.async_update_entry(entry, data=new_data)
+
+    learned_device_id = new_data.get("device_id")
+    if not had_device_id and isinstance(learned_device_id, str) and learned_device_id:
+        _upgrade_placeholder_device(hass, entry, learned_device_id)
 
     _react_to_version_changes(hass, entry, device_info_fields, new_data)
 
