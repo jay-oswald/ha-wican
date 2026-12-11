@@ -473,3 +473,106 @@ async def test_refresh_override_passes_on_what_it_is_given(
         call(False, scheduled=True, added_by_a_later_release=1),
         call(False, True),
     ]
+
+
+async def test_staleness_timer_marks_device_offline_at_threshold(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    freezer,
+) -> None:
+    """Offline detection fires at staleness_threshold() rather than waiting 300s."""
+    from datetime import timedelta
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    from custom_components.wican.const import CONF_POST_INTERVAL, DOMAIN
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=mock_config_entry.title,
+        data=mock_config_entry.data,
+        options={CONF_POST_INTERVAL: 15},
+        unique_id="staleness_timer_test",
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = entry.runtime_data.coordinator
+    coordinator.handle_webhook_data({"status": {"device_id": "test_device_123"}})
+    await hass.async_block_till_done()
+    assert coordinator.device_online is True
+
+    # Still online just before the 120s threshold.
+    freezer.tick(timedelta(seconds=110))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert coordinator.device_online is True
+
+    # Flips offline right past 120s (well before the 300s periodic poll).
+    freezer.tick(timedelta(seconds=12))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert coordinator.device_online is False
+
+    # Unload cancels cleanly even when a new timer is armed.
+    coordinator.handle_webhook_data({"status": {"device_id": "test_device_123"}})
+    assert coordinator._staleness_unsub is not None  # noqa: SLF001
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert coordinator._staleness_unsub is None  # noqa: SLF001
+
+
+async def test_staleness_timer_reschedules_on_post_interval_and_restore(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    freezer,
+) -> None:
+    """Fresh restored last_seen arms a timer for remaining time; option updates reschedule it."""
+    from datetime import timedelta
+    from homeassistant.core import State
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import (
+        async_fire_time_changed,
+        mock_restore_cache,
+    )
+
+    from custom_components.wican.const import CONF_POST_INTERVAL, DOMAIN
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title=mock_config_entry.title,
+        data=mock_config_entry.data,
+        options={CONF_POST_INTERVAL: 15},
+        unique_id="staleness_reschedule_test",
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # Simulate restart 60s after last push (60s left before 120s threshold).
+    seen = dt_util.utcnow() - timedelta(seconds=60)
+    mock_restore_cache(hass, [State("sensor.wican_device_last_seen", seen.isoformat())])
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = entry.runtime_data.coordinator
+    assert coordinator.device_online is True
+
+    # Raising post_interval to 40s pushes threshold out to 200s (140s left, still < 300s).
+    hass.config_entries.async_update_entry(
+        entry,
+        options={CONF_POST_INTERVAL: 40},
+    )
+    await hass.async_block_till_done()
+
+    freezer.tick(timedelta(seconds=70))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert coordinator.device_online is True
+
+    freezer.tick(timedelta(seconds=75))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert coordinator.device_online is False
