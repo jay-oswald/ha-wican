@@ -612,7 +612,7 @@ class TestParamsManagerSync:
         ):
             assert await pl.async_update_params_from_github(hass) is True
 
-        assert pl._PARAMS == new_params
+        assert pl._PARAMS == {**pl._BUNDLED_PARAMS, **new_params}
         stored = await pl._get_manager(hass)._store.async_load()
         assert stored["params"] == new_params
         assert stored["etag"] == "e1"
@@ -664,7 +664,54 @@ class TestParamsManagerSync:
         ):
             assert await pl.async_update_params_from_github(hass) is False
 
-        assert pl._PARAMS == stored_params
+        assert pl._PARAMS == {**pl._BUNDLED_PARAMS, **stored_params}
+
+    @pytest.mark.asyncio
+    async def test_bundled_only_params_survive_stored_and_remote_overlay(
+        self, hass,
+    ) -> None:
+        """Bundled-only entries survive older .storage and remote sync; remote wins conflicts."""
+        from unittest.mock import AsyncMock, patch
+
+        from custom_components.wican import param_loader as pl
+
+        bundled_custom = {
+            "LOCAL_ONLY": {"description": "Bundled custom", "settings": {"unit": "V"}},
+            "SOC": {"description": "Bundled SOC", "settings": {"unit": "%"}},
+        }
+        stored_old = {"STORED_OLD": {"description": "Old cache", "settings": {"unit": "A"}}}
+        remote_new = {
+            "SOC": {"description": "Upstream SOC", "settings": {"unit": "%"}},
+            "REMOTE_NEW": {"description": "New remote", "settings": {"unit": "W"}},
+        }
+        await pl._get_manager(hass)._store.async_save(
+            {"params": stored_old, "etag": "e0", "fetched_at": 0},
+        )
+        with patch.dict(pl._BUNDLED_PARAMS, bundled_custom, clear=True):
+            with patch.object(
+                pl, "async_fetch_params_from_github",
+                AsyncMock(return_value=self._fetch_result(ok=False)),
+            ):
+                assert await pl.async_update_params_from_github(hass) is False
+            # Older .storage cache applied without erasing newly bundled LOCAL_ONLY.
+            assert pl._PARAMS["LOCAL_ONLY"]["description"] == "Bundled custom"
+            assert pl._PARAMS["STORED_OLD"]["description"] == "Old cache"
+
+            with patch.object(
+                pl, "async_fetch_params_from_github",
+                AsyncMock(
+                    return_value=self._fetch_result(ok=True, data=remote_new, etag="e2"),
+                ),
+            ):
+                assert await pl.async_force_params_refresh(hass) is True
+            # Remote wins on SOC, bundled LOCAL_ONLY still survives, stale STORED_OLD dropped.
+            assert pl._PARAMS["SOC"]["description"] == "Upstream SOC"
+            assert pl._PARAMS["LOCAL_ONLY"]["description"] == "Bundled custom"
+            assert pl._PARAMS["REMOTE_NEW"]["description"] == "New remote"
+            assert "STORED_OLD" not in pl._PARAMS
+            # .storage persists only the fetched remote payload, not bundled entries.
+            stored = await pl._get_manager(hass)._store.async_load()
+            assert stored["params"] == remote_new
 
     @pytest.mark.asyncio
     async def test_force_refresh_reports_failure(self, hass) -> None:
