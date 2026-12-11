@@ -429,10 +429,10 @@ integration_characteristics:
   platforms:
     - platform: sensor
       entities: "status + dynamic PID sensors"
-      state_class: "measurement (latched per-PID once a numeric value is seen; text PIDs stay stateless)"
+      state_class: "measurement, and total_increasing for the car's counters such as the odometer and the energy charged (latched per-PID once a numeric value is seen; text PIDs stay stateless)"
 
     - platform: binary_sensor
-      entities: "BLE, ECU, Sleep, VPN status"
+      entities: "BLE, ECU, Sleep, VPN status + dynamic PID binary sensors (the on/off values of the car)"
       device_class: "connectivity"
 
     - platform: button

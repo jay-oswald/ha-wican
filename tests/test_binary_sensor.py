@@ -16,6 +16,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 
+from custom_components.wican import param_loader
 from custom_components.wican.const import DOMAIN
 
 from pytest_homeassistant_custom_component.common import (
@@ -557,3 +558,71 @@ async def test_dynamic_binary_sensor_pids_edge_cases(
         capped, "CHARGING", _build_pid_binary_description("CHARGING", "not-a-dict"),
     )
     entity._async_handle_event("wid", {})  # noqa: SLF001
+
+
+async def test_a_name_that_is_no_longer_on_off_gets_its_sensor_back(
+    hass: HomeAssistant,
+    hass_client,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """The way back: the sensor is made again and the binary sensor goes.
+
+    The definitions in use decide what is on/off, and they change: a later
+    params.json, or the release's own when the release-definitions option
+    is switched on. A name that is a sensor again left its binary sensor in
+    the entity registry with nothing providing it.
+    """
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    client = await hass_client()
+    webhook_id = mock_config_entry.data[CONF_WEBHOOK_ID]
+    push = {"autopid_data": {"CHARGING": 1, "READY": 1, "SOC": 80}}
+    await client.post(f"/api/webhook/{webhook_id}", json=push)
+    await hass.async_block_till_done()
+
+    reg = er.async_get(hass)
+    unique_id = f"{mock_config_entry.entry_id}_pid_CHARGING"
+    assert reg.async_get_entity_id("binary_sensor", DOMAIN, unique_id) is not None
+    assert reg.async_get_entity_id("sensor", DOMAIN, unique_id) is None
+
+    # The definitions change: CHARGING is a number again, READY stays on/off.
+    assert await hass.config_entries.async_unload(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+    charging = dict(param_loader._PARAMS["CHARGING"])  # noqa: SLF001
+    charging["settings"] = {**charging["settings"], "type": "sensor"}
+    with (
+        patch.dict(param_loader._PARAMS, {"CHARGING": charging}),  # noqa: SLF001
+        patch(
+            "custom_components.wican.async_update_params_from_github",
+            return_value=None,
+        ),
+    ):
+        # restored from the entry: the binary sensor goes at setup
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+        assert reg.async_get_entity_id("binary_sensor", DOMAIN, unique_id) is None
+        assert reg.async_get_entity_id("sensor", DOMAIN, unique_id) is not None
+        await client.post(f"/api/webhook/{webhook_id}", json=push)
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.wican_device_charging").state == "1"
+        assert hass.states.get("binary_sensor.wican_device_charging") is None
+        assert hass.states.get("binary_sensor.wican_device_ready").state == STATE_ON
+
+        # first seen in a push: a name the entry did not keep
+        reg.async_get_or_create(
+            "binary_sensor",
+            DOMAIN,
+            f"{mock_config_entry.entry_id}_pid_FRESH",
+            config_entry=mock_config_entry,
+        )
+        await client.post(
+            f"/api/webhook/{webhook_id}", json={"autopid_data": {"FRESH": 3}},
+        )
+        await hass.async_block_till_done()
+        assert reg.async_get_entity_id(
+            "binary_sensor", DOMAIN, f"{mock_config_entry.entry_id}_pid_FRESH",
+        ) is None
+        assert reg.async_get_entity_id(
+            "sensor", DOMAIN, f"{mock_config_entry.entry_id}_pid_FRESH",
+        ) is not None

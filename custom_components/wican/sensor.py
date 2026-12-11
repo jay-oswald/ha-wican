@@ -440,7 +440,29 @@ def _warn_pid_cap_once(entry_id: str) -> None:
     )
 
 
+def _remove_stale_binary_twin(
+    hass: HomeAssistant,
+    entry_id: str,
+    pid_key: str,
+) -> None:
+    """Remove the binary sensor of a name that is a sensor again.
+
+    The way back of binary_sensor._remove_stale_sensor_twin: a name that the
+    definitions in use no longer mark as on/off (a later params.json, or the
+    release's own with the release-definitions option on) gets its sensor
+    back, and the binary sensor it had would stay in the entity registry
+    with nothing providing it.
+    """
+    registry = er.async_get(hass)
+    stale_id = registry.async_get_entity_id(
+        Platform.BINARY_SENSOR, DOMAIN, f"{entry_id}_pid_{pid_key}",
+    )
+    if stale_id is not None:
+        registry.async_remove(stale_id)
+
+
 def _discover_new_pid_entities(
+    hass: HomeAssistant,
     config_entry: MeatPiConfigEntry,
     sensors: dict[str, MeatPiPidSensorEntity],
     pid_data: dict[str, Any],
@@ -459,6 +481,7 @@ def _discover_new_pid_entities(
         ):
             _warn_pid_cap_once(config_entry.entry_id)
             break
+        _remove_stale_binary_twin(hass, config_entry.entry_id, pid_key)
         entity_description = _build_pid_entity_description(
             pid_key, pid_config.get(pid_key, {}),
         )
@@ -466,6 +489,35 @@ def _discover_new_pid_entities(
         new_entities.append(entity)
         sensors[pid_key] = entity
     return new_entities
+
+
+def _restore_pid_entities(
+    hass: HomeAssistant,
+    config_entry: MeatPiConfigEntry,
+) -> list[MeatPiPidSensorEntity]:
+    """Build the PID sensors the entry kept, for setup."""
+    pid_keys = config_entry.data.get("pid_keys", [])
+    if not isinstance(pid_keys, list):
+        _LOGGER.warning("Stored pid_keys is not a list; skipping PID restore")
+        pid_keys = []
+    pid_config = config_entry.data.get("config", {})
+    if not isinstance(pid_config, dict):
+        pid_config = {}
+    restored_entities: list[MeatPiPidSensorEntity] = []
+    for pid_key in pid_keys:
+        if not _is_usable_pid_key(pid_key):
+            _LOGGER.debug("Skipping unusable stored PID key: %r", pid_key)
+            continue
+        if is_binary_sensor(pid_key) or not register_pid_key(config_entry.entry_id, pid_key):
+            continue
+        _remove_stale_binary_twin(hass, config_entry.entry_id, pid_key)
+        entity_description = _build_pid_entity_description(
+            pid_key, pid_config.get(pid_key, {}),
+        )
+        entity = MeatPiPidSensorEntity(config_entry, pid_key, entity_description)
+        DYNAMIC_PID_SENSORS[config_entry.entry_id][pid_key] = entity
+        restored_entities.append(entity)
+    return restored_entities
 
 
 def _build_catalog_sensor_description(
@@ -564,7 +616,7 @@ def _async_setup_reported_sensors(
     )
 
 
-async def async_setup_entry(  # noqa: C901
+async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: MeatPiConfigEntry,
     async_add_entities: AddEntitiesCallback,
@@ -602,27 +654,7 @@ async def async_setup_entry(  # noqa: C901
 
     config_entry.async_on_unload(_cleanup_dynamic_state)
 
-    # Restore PID sensors from config entry
-    pid_keys = config_entry.data.get("pid_keys", [])
-    if not isinstance(pid_keys, list):
-        _LOGGER.warning("Stored pid_keys is not a list; skipping PID restore")
-        pid_keys = []
-    pid_config = config_entry.data.get("config", {})
-    if not isinstance(pid_config, dict):
-        pid_config = {}
-    restored_entities: list[MeatPiPidSensorEntity] = []
-    for pid_key in pid_keys:
-        if not _is_usable_pid_key(pid_key):
-            _LOGGER.debug("Skipping unusable stored PID key: %r", pid_key)
-            continue
-        if is_binary_sensor(pid_key) or not register_pid_key(config_entry.entry_id, pid_key):
-            continue
-        entity_description = _build_pid_entity_description(
-            pid_key, pid_config.get(pid_key, {}),
-        )
-        entity = MeatPiPidSensorEntity(config_entry, pid_key, entity_description)
-        DYNAMIC_PID_SENSORS[config_entry.entry_id][pid_key] = entity
-        restored_entities.append(entity)
+    restored_entities = _restore_pid_entities(hass, config_entry)
     if restored_entities:
         async_add_entities(restored_entities)
 
@@ -641,7 +673,7 @@ async def async_setup_entry(  # noqa: C901
             return
         pid_config = tables.sensors()
         new_entities = _discover_new_pid_entities(
-            config_entry, sensors, pid_data, pid_config,
+            hass, config_entry, sensors, pid_data, pid_config,
         )
         if new_entities:
             async_add_entities(new_entities)
