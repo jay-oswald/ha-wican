@@ -24,7 +24,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 import logging
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.core import State
 from homeassistant.exceptions import HomeAssistantError
@@ -49,6 +49,7 @@ from custom_components.wican.const import (
     SERVICE_SLEEP,
     SIGNAL_CAPABILITIES_UPDATED,
     SLEEP_REQUEST_BY,
+    WICAN_DATA_UPDATE_INTERVAL,
 )
 from custom_components.wican.exceptions import (
     MeatPiApiAuthError,
@@ -580,6 +581,39 @@ async def test_a_device_that_says_it_sleeps_is_away_at_once(
     assert hass.states.get(SENSOR).attributes["wakes_at"] is None
     assert any("is pushing again" in r.getMessage() for r in caplog.records)
     assert _loud(caplog) == []
+
+
+async def test_a_device_that_says_it_sleeps_has_no_time_to_run_out(
+    hass: HomeAssistant,
+    hass_client: Any,
+    aioclient_mock: Any,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The check that runs when a device's time without a push is up (pull
+    request #133) is not started for a device that said it goes to sleep: it
+    is away already, and the check would have nothing to find. The wake's
+    first push starts it again."""
+    freezer.move_to(NOW)
+    sim = await _device(hass, hass_client, aioclient_mock)
+    await sim.push_and_settle(sim.sleep_status())
+    allowed = int(sim.coordinator.staleness_threshold())
+    assert allowed < WICAN_DATA_UPDATE_INTERVAL
+
+    await sim.push(sim.sleep_status("sleeping", "request", wake_after_s=1800))
+    await hass.async_block_till_done()
+    assert hass.states.get(CONNECTED).state == "off"
+    with patch.object(
+        sim.coordinator, "async_refresh", AsyncMock(),
+    ) as health_check:
+        await _tick(hass, freezer, allowed + 5)
+    assert health_check.await_count == 0
+
+    # awake again: found away when its time is up, not at the next
+    # five-minute check
+    await sim.push_and_settle(sim.sleep_status())
+    assert hass.states.get(CONNECTED).state == "on"
+    await _tick(hass, freezer, allowed + 5)
+    assert hass.states.get(CONNECTED).state == "off"
 
 
 async def test_a_sleep_by_the_battery_names_the_voltage(

@@ -403,10 +403,13 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "Unexpected error while notifying entities of new WiCAN data",
             )
 
-        self._schedule_staleness_check()
-
         if self._sleep.asleep:
             self._async_note_asleep(first=not was_asleep)
+
+        # After the note above: a device that said it goes to sleep is away
+        # from this push on. It has no time left to run out, and the timer
+        # of its push before is stopped.
+        self._schedule_staleness_check()
 
         return self._catch_up_due(resumed_after_gap, data.get("status"))
 

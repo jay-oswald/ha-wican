@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from decimal import Decimal
 from http import HTTPStatus
+import inspect
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
@@ -311,13 +312,17 @@ async def test_unload_while_the_started_event_fires_is_quiet(
     """
     hass.set_state(CoreState.not_running)
     cancel: list[Any] = []
+    awaited_by_an_unload: list[Any] = []
 
     @callback
     def _unload_first(_event: Any) -> None:
         # Listening before the entry is set up, so called before the
         # integration's own listener: what an unload runs at its end.
         for run in cancel:
-            run()
+            left = run()
+            if inspect.iscoroutine(left):
+                # The coordinators' shutdown, which an unload awaits.
+                awaited_by_an_unload.append(left)
 
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _unload_first)
     device = MeatPiDeviceSimulator(hass, hass_client)
@@ -334,6 +339,8 @@ async def test_unload_while_the_started_event_fires_is_quiet(
         hass.set_state(CoreState.running)
         hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
         await hass.async_block_till_done()
+        for left in awaited_by_an_unload:
+            await left
 
     assert "Unable to remove unknown job listener" not in caplog.text
     assert register.await_count == 0
