@@ -163,7 +163,7 @@ async def test_keep_last_values_holds_the_readings(
     await _go_away(device)
 
     assert _state(hass, BATTERY) == "12.4"
-    assert _state(hass, UPTIME) == "01:23:45"
+    assert _state(hass, UPTIME) == "5025"
     assert _state(hass, SOC) == "80"
     location = hass.states.get(LOCATION)
     assert location is not None

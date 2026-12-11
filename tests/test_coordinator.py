@@ -576,3 +576,30 @@ async def test_staleness_timer_reschedules_on_post_interval_and_restore(
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert coordinator.device_online is False
+
+
+@pytest.mark.parametrize(
+    ("raw_uptime", "expected"),
+    [
+        ("00:00:00", 0),
+        ("01:00:00", 3600),
+        ("01:23:45", 5025),
+        ("0d 01:02:03", 3723),
+        ("2d 03:04:05", 183845),
+        ("3600", 3600),
+        (12345, 12345),
+        ("N/A", None),
+        ("garbage", None),
+        ("-5", None),
+        ("", None),
+    ],
+)
+def test_normalize_uptime_seconds(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+    raw_uptime: str | int,
+    expected: int | None,
+) -> None:
+    """Firmware uptime strings and restored numeric values convert to seconds."""
+    coordinator = MeatPiDataUpdateCoordinator(hass, mock_config_entry)
+    assert coordinator.normalize_sensor_value("uptime", raw_uptime) == expected
