@@ -160,6 +160,9 @@
             "name": "Voltage at that warning"
           }
         }
+      },
+      "last_seen": {
+        "name": "Last seen"
       }
     },
     "binary_sensor": {

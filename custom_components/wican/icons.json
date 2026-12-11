@@ -20,6 +20,9 @@
           "countdown": "mdi:timer-sand",
           "asleep": "mdi:power-sleep"
         }
+      },
+      "last_seen": {
+        "default": "mdi:clock-outline"
       }
     },
     "binary_sensor": {
