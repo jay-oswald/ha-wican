@@ -773,3 +773,59 @@ class TestStoredEtagTrust:
 
         assert fetch.call_args.kwargs.get("etag") == 'W/"fresh"'
         assert pl._PARAMS["GOOD"]["description"] == "ok"
+
+
+class TestStandardPidFallbacksAndMixedCase:
+    """Standard OBD-II alias fallbacks and mixed-case params.json keys."""
+
+    @pytest.mark.parametrize(
+        ("pid_name", "expected_unit", "expected_class"),
+        [
+            ("46-AmbientAirTemp", "°C", "temperature"),
+            ("33-AbsBaroPres", "kPa", "pressure"),
+            ("42-ControlModuleVolt", "V", "voltage"),
+            ("21-DistanceMILOn", "km", "distance"),
+            ("04-CalcEngineLoad", "%", None),
+            ("0E-TimingAdvance", "°", None),
+        ],
+    )
+    def test_standard_pid_fallbacks(
+        self,
+        pid_name: str,
+        expected_unit: str,
+        expected_class: str | None,
+    ) -> None:
+        """Standard Mode 01 alias targets resolve even when absent from bundled params.json."""
+        assert get_param_unit(pid_name) == expected_unit
+        assert get_param_device_class(pid_name) == expected_class
+        assert get_param_description(pid_name) is not None
+
+    def test_standard_pid_icons(self) -> None:
+        """Icon mappings exist for standard PIDs without a device class."""
+        assert get_param_icon("04-CalcEngineLoad") == "mdi:engine"
+        assert get_param_icon("0E-TimingAdvance") == "mdi:timer-cog-outline"
+        assert get_param_icon("42-ControlModuleVolt") == "mdi:car-battery"
+
+    def test_loaded_params_override_standard_fallbacks(self) -> None:
+        """Loaded params.json definitions take precedence over built-in fallbacks."""
+        from unittest.mock import patch
+
+        from custom_components.wican import param_loader as pl
+
+        override = {
+            "AMBIENT_TMP": {
+                "description": "Custom Ambient",
+                "settings": {"unit": "°F", "class": "temperature"},
+            },
+        }
+        with patch.dict(pl._PARAMS, override):
+            assert get_param_unit("46-AmbientAirTemp") == "°F"
+            assert get_param_description("46-AmbientAirTemp") == "Custom Ambient"
+
+    def test_mixed_case_params_keys_resolve(self) -> None:
+        """Mixed-case keys in bundled params.json (e.g. PCM_*) resolve case-insensitively."""
+        assert get_param_unit("PCM_Fuel_Rate") == "g/s"
+        assert get_param_unit("pcm_fuel_rate") == "g/s"
+        assert get_param_unit("PCM_TRANSMISSION_TEMP") == "°C"
+        assert get_param_device_class("PCM_TRANSMISSION_TEMP") == "temperature"
+        assert get_param_description("pcm_oil_life") is not None

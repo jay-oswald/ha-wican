@@ -59,14 +59,17 @@ PARAMS_GITHUB_URL: Final[str] = (
 GITHUB_FETCH_TIMEOUT: Final[int] = 10
 
 
-class ParamSettings(TypedDict, total=False):
-    """Type definition for parameter settings."""
-
-    unit: str
-    class_: str  # 'class' is reserved, use class_
-    type: str  # e.g., "binary_sensor"
-    min: str
-    max: str
+ParamSettings = TypedDict(
+    "ParamSettings",
+    {
+        "unit": str,
+        "class": str,
+        "type": str,
+        "min": str,
+        "max": str,
+    },
+    total=False,
+)
 
 
 class ParamDefinition(TypedDict):
@@ -101,6 +104,8 @@ DEVICE_CLASS_ICONS: Final[dict[str, str]] = {
 PARAM_NAME_ICONS: Final[dict[str, str]] = {
     # Engine
     "engine_rpm": "mdi:engine",
+    "engine_load": "mdi:engine",
+    "timing_adv": "mdi:timer-cog-outline",
     # Fuel
     "fuel": "mdi:fuel",
     "fuel_rate": "mdi:gas-station",
@@ -124,6 +129,7 @@ PARAM_NAME_ICONS: Final[dict[str, str]] = {
     "oilch_dis": "mdi:oil",
     # Battery/Voltage (12V)
     "lv_v": "mdi:car-battery",
+    "ctrl_mod_v": "mdi:car-battery",
     "alt_duty": "mdi:current-ac",
     # EV Battery/SOC
     "soc": "mdi:battery",
@@ -586,6 +592,60 @@ _PID_ALIASES: Final[dict[str, str]] = {
 }
 
 
+# Bundled params.json primarily describes vehicle-profile parameters (SOC,
+# HV_V, RANGE, ...) and omits several standard OBD-II Mode 01 PIDs that
+# _PID_ALIASES maps to. These fallbacks keep those PIDs working offline or
+# before upstream params.json includes them, while loaded params.json entries
+# always take precedence.
+_STANDARD_PID_FALLBACKS: Final[dict[str, ParamDefinition]] = {
+    # PID 0x46
+    "AMBIENT_TMP": {
+        "description": "Ambient Air Temperature",
+        "settings": {"unit": "°C", "class": "temperature"},
+    },
+    # PID 0x33
+    "BARO_PRES": {
+        "description": "Absolute Barometric Pressure",
+        "settings": {"unit": "kPa", "class": "pressure"},
+    },
+    # PID 0x42
+    "CTRL_MOD_V": {
+        "description": "Control Module Voltage",
+        "settings": {"unit": "V", "class": "voltage"},
+    },
+    # PID 0x21
+    "DIST_MIL": {
+        "description": "Distance Traveled with the Malfunction Indicator Lamp On",
+        "settings": {"unit": "km", "class": "distance"},
+    },
+    # PID 0x04
+    "ENGINE_LOAD": {
+        "description": "Calculated Engine Load",
+        "settings": {"unit": "%", "class": "none"},
+    },
+    # PID 0x0E
+    "TIMING_ADV": {
+        "description": "Ignition Timing Advance (cylinder 1)",
+        "settings": {"unit": "°", "class": "none"},
+    },
+}
+
+
+def _lookup_param(param_name: str) -> ParamDefinition | None:
+    """Resolve a parameter definition by name.
+
+    Loaded params.json entries win (including mixed-case keys such as
+    PCM_Fuel_Rate); built-in standard OBD-II fallbacks fill remaining gaps.
+    """
+    key = _normalize_param_name(param_name)
+    if key in _PARAMS:
+        return _PARAMS[key]
+    for existing_key, definition in _PARAMS.items():
+        if existing_key.upper() == key:
+            return definition
+    return _STANDARD_PID_FALLBACKS.get(key)
+
+
 # Valid Home Assistant sensor device classes
 # Invalid classes from firmware will be filtered out
 _VALID_HA_DEVICE_CLASSES: Final[set[str]] = {
@@ -762,11 +822,10 @@ def get_param_unit(param_name: str) -> str | None:
     Returns:
         Unit string or None if not found/empty.
     """
-    # Normalize to canonical params.json name
-    key = _normalize_param_name(param_name)
+    param = _lookup_param(param_name)
 
-    if key in _PARAMS:
-        unit = _PARAMS[key].get("settings", {}).get("unit", "")
+    if param is not None:
+        unit = param.get("settings", {}).get("unit", "")
         # Return None for empty/none units
         if unit and unit.lower() not in ("", "none"):
             return unit
@@ -783,10 +842,10 @@ def get_param_device_class(param_name: str) -> str | None:
     Returns:
         Device class string or None if not found/invalid.
     """
-    key = _normalize_param_name(param_name)
+    param = _lookup_param(param_name)
 
-    if key in _PARAMS:
-        device_class = str(_PARAMS[key].get("settings", {}).get("class", "") or "")
+    if param is not None:
+        device_class = str(param.get("settings", {}).get("class", "") or "")
         # Return None for empty/none classes
         if device_class and device_class.lower() not in ("", "none"):
             return device_class
@@ -838,10 +897,10 @@ def get_param_description(param_name: str) -> str | None:
     Returns:
         Description string or None if not found.
     """
-    key = _normalize_param_name(param_name)
+    param = _lookup_param(param_name)
 
-    if key in _PARAMS:
-        return _PARAMS[key].get("description")
+    if param is not None:
+        return param.get("description")
 
     return None
 
@@ -855,10 +914,10 @@ def is_binary_sensor(param_name: str) -> bool:
     Returns:
         True if parameter is defined as binary_sensor type.
     """
-    key = _normalize_param_name(param_name)
+    param = _lookup_param(param_name)
 
-    if key in _PARAMS:
-        return _PARAMS[key].get("settings", {}).get("type") == "binary_sensor"
+    if param is not None:
+        return param.get("settings", {}).get("type") == "binary_sensor"
 
     return False
 
