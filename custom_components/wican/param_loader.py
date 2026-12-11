@@ -774,6 +774,31 @@ def get_param_unit(param_name: str) -> str | None:
     return None
 
 
+# Monotonically increasing lifetime/trip totals whose HA state_class must be
+# TOTAL_INCREASING rather than MEASUREMENT. Unknown energy/volume PIDs are
+# intentionally excluded because vehicle profiles often tag decreasing tank
+# or remaining-battery levels with "volume" or "energy".
+_LIFETIME_COUNTER_PIDS: Final[frozenset[str]] = frozenset(
+    {
+        "DIST_SINCE_FULL_CHARGE",
+        "HV_AH_CHARGED",
+        "HV_AH_DISCHARGED",
+        "KWH_CHARGED",
+        "KWH_DISCHARGED",
+        "ODOMETER",
+        "ODOMETER_MI",
+        "TIME_AT_100_SOC",
+    },
+)
+
+
+def get_param_state_class(param_name: str) -> str | None:
+    """Return the HA state_class override for known monotonic counter PIDs."""
+    if _normalize_param_name(param_name) in _LIFETIME_COUNTER_PIDS:
+        return "total_increasing"
+    return None
+
+
 def get_param_device_class(param_name: str) -> str | None:
     """Get the device class for a parameter name.
 
