@@ -36,6 +36,7 @@ from .const import (
 from .entity import MeatPiEntity
 from .param_loader import (
     get_param_device_class,
+    get_param_display_name,
     get_param_icon,
     get_param_unit,
     is_valid_class_unit_combo,
@@ -266,7 +267,7 @@ def _build_pid_entity_description(
 
     return MeatPiSensorEntityDescription(
         key=pid_key,
-        name=pid_key,
+        name=get_param_display_name(pid_key),
         device_class=device_class,
         native_unit_of_measurement=unit,
         icon=icon,
@@ -674,6 +675,11 @@ class MeatPiPidSensorEntity(MeatPiEntity, RestoreSensor):
         self._attr_native_value = None  # Initialize to None
         self._numeric_seen = False
         self._dropped_value_reported = False
+
+    @property
+    def suggested_object_id(self) -> str | None:
+        """Preserve PID-key-based entity IDs regardless of display name."""
+        return self._pid_key
 
     @property
     def state_class(self) -> SensorStateClass | None:

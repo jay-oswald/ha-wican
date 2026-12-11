@@ -846,6 +846,14 @@ def get_param_description(param_name: str) -> str | None:
     return None
 
 
+def get_param_display_name(param_name: str) -> str:
+    """Return a human-readable display name for a parameter.
+
+    Falls back to the raw parameter key when params.json has no description.
+    """
+    return get_param_description(param_name) or param_name
+
+
 def is_binary_sensor(param_name: str) -> bool:
     """Check if a parameter should be a binary sensor.
 
