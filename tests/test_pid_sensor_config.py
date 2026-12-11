@@ -1069,3 +1069,35 @@ async def test_changed_pid_config_persists_without_new_pid(
 
     entry = hass.config_entries.async_get_entry(mock_config_entry.entry_id)
     assert entry.data["config"]["coolant"]["unit"] == "°C"
+
+
+async def test_pid_sensor_uses_param_description_name_with_key_entity_id(
+    hass: HomeAssistant,
+    mock_config_entry: MockConfigEntry,
+) -> None:
+    """Known PIDs display their params.json description while keeping key-based entity_ids."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    webhook_data = {
+        "autopid_data": {"SOC": 80, "CUSTOM_UNKNOWN_PID": 42},
+        "config": {
+            "SOC": {"unit": "%", "class": "battery"},
+            "CUSTOM_UNKNOWN_PID": {"unit": "", "class": ""},
+        },
+    }
+    coordinator = mock_config_entry.runtime_data.coordinator
+    coordinator.handle_webhook_data(webhook_data)
+    async_dispatcher_send(hass, "wican", "test_webhook_id", webhook_data)
+    await hass.async_block_till_done()
+    await coordinator.async_request_refresh()
+    await hass.async_block_till_done()
+
+    soc_state = hass.states.get("sensor.wican_device_soc")
+    assert soc_state is not None
+    assert soc_state.attributes["friendly_name"] == "WiCAN Device State Of Charge"
+
+    unknown_state = hass.states.get("sensor.wican_device_custom_unknown_pid")
+    assert unknown_state is not None
+    assert unknown_state.attributes["friendly_name"] == "WiCAN Device CUSTOM_UNKNOWN_PID"
