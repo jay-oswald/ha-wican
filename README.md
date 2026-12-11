@@ -725,7 +725,10 @@ automation:
   cannot be changed from Home Assistant alone. A unit the device spells its own
   way is shown in Home Assistant's spelling (`degC` as `°C`, `volts` as `V`,
   `grams/sec` as `g/s`). A device class that Home Assistant does not accept
-  with the PID's unit is left out and the unit is kept.
+  with the PID's unit is left out and the unit is kept. A value that the car's
+  profile calls `battery` and that has a unit of its own (a cell voltage in
+  `V`, a current in `A`) gets the class of that unit: only a percentage is a
+  battery level in Home Assistant.
 - **PID values keep three decimals.** The device computes a value from the
   bytes of the car's answer; `25.0980392156863` is shown as `25.098`. The
   position of a GPS fix keeps every digit.
