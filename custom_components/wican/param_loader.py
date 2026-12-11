@@ -386,8 +386,7 @@ class _ParamsManager:
         raw_etag = stored.get("etag")
         if isinstance(raw_etag, str):
             self._etag = raw_etag
-        _PARAMS.clear()
-        _PARAMS.update(validated)
+        _apply_params_overlay(validated)
         _LOGGER.debug(
             "Applied %d stored parameter definitions", len(validated),
         )
@@ -421,8 +420,7 @@ class _ParamsManager:
             if result.unchanged or result.data is None:
                 return False
 
-            _PARAMS.clear()
-            _PARAMS.update(result.data)
+            _apply_params_overlay(result.data)
             self._etag = result.etag
             try:
                 await self._store.async_save(
@@ -466,15 +464,32 @@ async def async_force_params_refresh(hass: HomeAssistant) -> bool | None:
     return await _get_manager(hass).async_sync(force=True)
 
 
+def _apply_params_overlay(overlay: dict[str, ParamDefinition]) -> None:
+    """Apply remote or stored params on top of the bundled definitions.
+
+    Bundled-only parameters survive (so an older .storage cache cannot drop
+    newly bundled definitions after an offline upgrade, and local additions
+    are preserved), while overlay definitions win on conflicts.
+    """
+    _PARAMS.clear()
+    _PARAMS.update(_BUNDLED_PARAMS)
+    _PARAMS.update(overlay)
+
+
 def reload_params() -> None:
     """Reload params from disk (useful after update)."""
     new_params = _load_params()
+    _BUNDLED_PARAMS.clear()
+    _BUNDLED_PARAMS.update(new_params)
     _PARAMS.clear()
-    _PARAMS.update(new_params)
+    _PARAMS.update(_BUNDLED_PARAMS)
 
 
-# Mutable params dict (can be updated at runtime)
-_PARAMS: dict[str, ParamDefinition] = _load_params()
+# Read-only base layer from bundled data/params.json (refreshed by reload_params)
+_BUNDLED_PARAMS: dict[str, ParamDefinition] = _load_params()
+
+# Mutable effective params dict (bundled base overlaid with stored/fetched updates)
+_PARAMS: dict[str, ParamDefinition] = dict(_BUNDLED_PARAMS)
 
 
 # Mapping from common PID variants to canonical params.json names
