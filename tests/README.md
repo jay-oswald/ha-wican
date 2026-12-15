@@ -15,6 +15,16 @@ Key building blocks:
   (telemetry, control buttons, OTA lifecycle, failure injection).
 - `test_history*.py` — the SD-card history backfill: unit, end-to-end,
   hardening, and real in-memory-recorder round-trips.
+- `test_history_log.py`: the record of the catch-up (`history_log.py`).
+  The word a run ends with, the three places of a pull (asked, where the
+  device ended, the next start), the last 40 runs and the counted triggers
+  kept across a restart and deleted with the entry, no file for an entry
+  whose catch-up never ran, the diagnostics; and the device that says
+  "nothing more" before the file it is writing (firmware up to
+  6.0.0-beta.18 with more than 64 log files on its card): judged on the
+  device's own words, warned once, taken back when a pull reads to the end
+  again. The simulator reports the file it writes and its file count
+  (`SimulatedDeviceApi.active_log_file`, `logger_extra`).
 - `test_keep_last_values.py` — what entities show while the device is away:
   the keep-last-values option, the Connected sensor, and a device that went
   quiet across a Home Assistant restart.

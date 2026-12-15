@@ -411,7 +411,10 @@ imported, the hours imported from the kept copy, the cursor, the
 follow-up, the device's logger state, and under `states` what the History
 fill did: whether it is active on this Home Assistant, the recorder
 database version, the states written, the spacing asked for and used, or
-the reason it wrote none).
+the reason it wrote none). It also carries the record of the catch-up,
+which is kept across restarts of Home Assistant: the last 40 runs with why
+each ran and how it ended, and the triggers that started no run. See
+[A drive is not filled in](#a-drive-is-not-filled-in-store-and-forward).
 
 #### History detail: how dense the drive is drawn
 
@@ -786,6 +789,60 @@ is a name the certificate does not carry; the device log then shows
    [A device with an admin password](#a-device-with-an-admin-password).
 5. "The device does not show the certificate Home Assistant kept for it": see
    [The encrypted connection to the device](#the-encrypted-connection-to-the-device).
+
+### A drive is not filled in (Store and forward)
+The catch-up runs in the background. To see what it did, download the
+diagnostics of the device (the device page, **Download diagnostics**) and look
+at `history_sync`:
+
+- `runs`: the last 40 runs, the oldest first, kept across restarts of Home
+  Assistant. Each has its time (`at`), why it ran (`trigger`), how it ended
+  (`outcome`), what was asked of the device (`asked`: a place in its log, or a
+  moment in time), where the device's answer ended (`device_ended_at`), where
+  the next run starts (`next_start`), the pages and rows fetched, the hours
+  imported, the rows that wait for their hour to end, the errors, and what the
+  device said about its logger (the file it writes, how many log files its card
+  holds, the format).
+  - `trigger`: `push_after_silence` (the device pushed again after a silence of
+    five post intervals, two minutes at least), `device_reached` (Home Assistant
+    reached the device, at a start for example), `button` (Catch up history),
+    `followup` (a run asked for more: the hour still running, or more rows than
+    one run takes), `after_rate_limit` (a trigger within 30 seconds of the last
+    run, run at the end of that time), `kept_hours` (hours kept before a
+    restart).
+  - `outcome`: `imported`, `waiting_for_the_hour_to_end` (the rows are of the
+    hour still running: a follow-up imports them), `no_new_rows` (the device had
+    nothing after the place asked for), `nothing_to_import` (rows came, none was
+    new or none belongs to a sensor), `device_not_reached` (the errors say why),
+    `failed`, `ended_before_the_newest_file` (see below).
+- `not_run`: the triggers that started no run, counted per reason with the time
+  of the last one: `option_off`, `no_data_logger` (the device was not reached
+  yet, or has no logger), `device_asks_for_its_password`, `certificate_changed`,
+  `short_wake`, `rate_limited`, `followups_used_up` (20 follow-up runs in a row:
+  the next one waits for the device's next return).
+- `marks`: what the next run starts from. `watermark` is the time up to which
+  hours are imported, `cursor` the place in the device's log.
+- `device.export.recent` (a firmware after 6.0.0-beta.18): the device's own list
+  of the last requests it answered, with who asked and what went out (an
+  address that is not of the home network is redacted).
+- `ended_early`: set while the device ends its answers before the file it is
+  writing.
+
+A return of the car with no run and no `not_run` entry at that time means that
+no push ended a silence: the device was away for less than five post intervals,
+or its pushes did not reach Home Assistant.
+
+For one line per run in the Home Assistant log, set the logger
+`custom_components.wican.history_log` to `debug`.
+
+**"The device said it has nothing more at ..., but it is writing ..."** (a
+warning in the log, `ended_before_the_newest_file` in the diagnostics):
+firmware up to 6.0.0-beta.18 reads only the first 64 parameter log files of its
+SD card. Once the card holds more, the device answers "nothing more" at the end
+of the 64th file, and the catch-up gets no new rows from then on, although it
+worked before. Update the device's firmware. The values are still on the card
+for as long as the device keeps their files, and the catch-up goes on from the
+place it stopped at.
 
 ### Entities are not updated after changing the car configuration on the device
 The integration creates entities from the device's PID configuration. After

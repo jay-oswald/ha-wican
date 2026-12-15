@@ -478,6 +478,10 @@ class SimulatedDeviceApi:
         self.logger_dir = "/sd/logs"
         self.log_files: dict[str, str] = {}
         self.active_log_file: str | None = None
+        # what /api/logger says beyond the basics: `files` (the count of
+        # parameter log files on the card), `export` (the readers' counters
+        # and, after 6.0.0-beta.18, `recent`); empty = a status without them
+        self.logger_extra: dict[str, Any] = {}
         # Hosts that no longer answer (e.g. the car left home: the LAN
         # address dies while the VPN address keeps working).
         self.unreachable_hosts: set[str] = set()
@@ -993,6 +997,7 @@ class SimulatedDeviceApi:
                     "paused": False,
                     "file": self.active_log_file,
                     "dir": self.logger_dir,
+                    **self.logger_extra,
                 },
             )
         if path == "/api/logger/export":

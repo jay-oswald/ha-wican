@@ -82,7 +82,20 @@ from .const import (
     DEFAULT_RELEASE_DEFINITIONS,
     DOMAIN,
     HISTORY_MAX_FOLLOWUPS,
+    HISTORY_NOT_RUN_AUTH,
+    HISTORY_NOT_RUN_CERTIFICATE,
+    HISTORY_NOT_RUN_FOLLOWUPS,
+    HISTORY_NOT_RUN_NO_LOGGER,
+    HISTORY_NOT_RUN_OPTION_OFF,
+    HISTORY_NOT_RUN_RATE_LIMIT,
+    HISTORY_NOT_RUN_SHORT_WAKE,
     HISTORY_SYNC_MIN_INTERVAL,
+    HISTORY_TRIGGER_BUTTON,
+    HISTORY_TRIGGER_FOLLOWUP,
+    HISTORY_TRIGGER_KEPT,
+    HISTORY_TRIGGER_PROBE,
+    HISTORY_TRIGGER_PUSH,
+    HISTORY_TRIGGER_RATE_LIMIT,
     IP_CACHE_DURATION,
     MAX_DEVICE_INFO_FIELD_LENGTH,
     MAX_WEBHOOK_BODY_BYTES,
@@ -138,6 +151,7 @@ from .history import (
     async_remove_history_store,
     async_sync_history,
 )
+from .history_log import HistoryLog, async_remove_history_log
 from .models import MeatPiRuntimeData
 from .param_loader import async_update_params_from_github
 from .removed_webhooks import async_get_removed_webhooks, async_release_webhook_at
@@ -1342,6 +1356,10 @@ async def async_setup_entry(  # noqa: C901, PLR0915
     # The keep-awake lease Home Assistant may hold on this device (wanted
     # through the Keep awake switch or the keep_awake action).
     entry.runtime_data.keep_awake = KeepAwake(hass, entry)
+    # The record of the history catch-up (history_log.py): what an earlier
+    # run of Home Assistant kept is read before anything can ask for a run.
+    entry.runtime_data.history_log = HistoryLog(hass, entry)
+    await entry.runtime_data.history_log.async_load()
 
     # Perform first refresh to initialize coordinator
     # For push-based WiCAN, this succeeds immediately with empty data
@@ -1481,7 +1499,7 @@ async def async_setup_entry(  # noqa: C901, PLR0915
         # (A gap that a push of a short wake ended is named here at the
         # first push of the next normal wake: the coordinator holds it.)
         if resumed_after_gap:
-            _schedule_history_sync(hass, entry)
+            _schedule_history_sync(hass, entry, HISTORY_TRIGGER_PUSH)
 
         # Keep dispatcher for backward compatibility during migration
         async_dispatcher_send(hass, DOMAIN, webhook_id, data)
@@ -1549,6 +1567,8 @@ async def async_unload_entry(
         if entry.runtime_data.keep_awake is not None:
             entry.runtime_data.keep_awake.async_shutdown()
         _cancel_history_followup(entry.runtime_data)
+        if entry.runtime_data.history_log is not None:
+            await entry.runtime_data.history_log.async_flush()
         webhook.async_unregister(hass, entry.runtime_data.webhook_id)
         _clear_webhook_repair(hass, entry)
         _clear_https_only_repair(hass, entry)
@@ -1561,6 +1581,7 @@ async def async_remove_entry(
     """Clean up persisted state when a config entry is removed for good."""
     ir.async_delete_issue(hass, DOMAIN, _firmware_repair_issue_id(entry))
     await async_remove_history_store(hass, entry)
+    await async_remove_history_log(hass, entry)
     # A device that cannot be told now learns it from the answer to its
     # next post: the webhook answers 410 Gone from here on.
     webhook_id = entry.data.get(CONF_WEBHOOK_ID)
@@ -2081,7 +2102,7 @@ async def _async_probe_capabilities(
     # down or the device was away: catch up (rate-limited, coalesced, and
     # held until its next normal wake when the device is in a short wake).
     if capabilities.has_component(COMPONENT_DATA_LOGGER):
-        _schedule_history_sync(hass, entry)
+        _schedule_history_sync(hass, entry, HISTORY_TRIGGER_PROBE)
 
 
 def _probe_refused(hass: HomeAssistant, entry: MeatPiConfigEntry) -> None:
@@ -2162,26 +2183,51 @@ async def _async_resume_kept_history(
         runtime = getattr(entry, "runtime_data", None)
         if delay is None or runtime is None or runtime.history_followup is not None:
             return
-        _schedule_history_followup(hass, entry, delay)
+        _schedule_history_followup(hass, entry, delay, HISTORY_TRIGGER_KEPT)
     except Exception:  # Defensive: a kept hour must never break setup.
         _LOGGER.exception("Unexpected error resuming the kept history hours")
 
 
-def _schedule_history_sync(hass: HomeAssistant, entry: MeatPiConfigEntry) -> None:
-    """Schedule a history catch-up run if enabled, capable, and not rate-limited."""
+def _note_history_not_run(
+    runtime: MeatPiRuntimeData, trigger: str, reason: str,
+) -> None:
+    """A trigger of the catch-up started no run: count it (history_log.py)."""
+    if runtime.history_log is not None:
+        runtime.history_log.note_not_run(trigger, reason)
+
+
+def _schedule_history_sync(
+    hass: HomeAssistant, entry: MeatPiConfigEntry, trigger: str,
+) -> None:
+    """Schedule a history catch-up run if enabled, capable, and not rate-limited.
+
+    ``trigger`` says why it is asked for (HISTORY_TRIGGER_*). A trigger
+    that starts no run is counted under its reason, for the diagnostics.
+    """
     runtime = getattr(entry, "runtime_data", None)
     if runtime is None:
         return
     if not entry.options.get(CONF_HISTORY_SYNC, DEFAULT_HISTORY_SYNC):
+        _note_history_not_run(runtime, trigger, HISTORY_NOT_RUN_OPTION_OFF)
         return
     if not runtime.capabilities.has_component(COMPONENT_DATA_LOGGER):
+        _note_history_not_run(runtime, trigger, HISTORY_NOT_RUN_NO_LOGGER)
         return
     if runtime.auth_required or runtime.certificate_changed:
-        return  # the device refuses, or is not asked, until the user decided
+        # the device refuses, or is not asked, until the user decided
+        _note_history_not_run(
+            runtime,
+            trigger,
+            HISTORY_NOT_RUN_AUTH
+            if runtime.auth_required
+            else HISTORY_NOT_RUN_CERTIFICATE,
+        )
+        return
     if runtime.coordinator.hold_catch_up():
         # In a short wake (firmware 6.0.0-beta.18) the device is asleep
         # again before a pull is through: the first push of its next normal
         # wake asks again.
+        _note_history_not_run(runtime, trigger, HISTORY_NOT_RUN_SHORT_WAKE)
         return
     now = time.monotonic()
     if (
@@ -2198,16 +2244,19 @@ def _schedule_history_sync(hass: HomeAssistant, entry: MeatPiConfigEntry) -> Non
         # waited for the top of the hour.
         wait = HISTORY_SYNC_MIN_INTERVAL - (now - runtime.last_history_sync)
         due = runtime.history_followup_due
+        _note_history_not_run(runtime, trigger, HISTORY_NOT_RUN_RATE_LIMIT)
         if (
             runtime.history_followup is None
             or due is None
             or due - time.time() > wait
         ):
-            _schedule_history_followup(hass, entry, wait)
+            _schedule_history_followup(
+                hass, entry, wait, HISTORY_TRIGGER_RATE_LIMIT,
+            )
         return
     runtime.last_history_sync = now
     runtime.history_followups = 0
-    hass.async_create_task(_async_request_history_sync(hass, entry))
+    hass.async_create_task(_async_request_history_sync(hass, entry, trigger))
 
 
 def async_request_history_sync_now(hass: HomeAssistant, entry: MeatPiConfigEntry) -> bool:
@@ -2220,7 +2269,9 @@ def async_request_history_sync_now(hass: HomeAssistant, entry: MeatPiConfigEntry
         return False
     runtime.last_history_sync = time.monotonic()
     runtime.history_followups = 0
-    hass.async_create_task(_async_request_history_sync(hass, entry))
+    hass.async_create_task(
+        _async_request_history_sync(hass, entry, HISTORY_TRIGGER_BUTTON),
+    )
     return True
 
 
@@ -2232,11 +2283,12 @@ def _cancel_history_followup(runtime: MeatPiRuntimeData) -> None:
 
 
 def _schedule_history_followup(
-    hass: HomeAssistant, entry: MeatPiConfigEntry, delay: float,
+    hass: HomeAssistant, entry: MeatPiConfigEntry, delay: float, trigger: str,
 ) -> None:
     """Come back for what one run could not take: the hour still running
     (imported once it has ended) or a device with more rows than one run
-    reads. One timer per entry, replaced by each run, bounded in a row."""
+    reads. One timer per entry, replaced by each run, bounded in a row.
+    ``trigger`` is the reason the run it books is recorded under."""
     runtime = getattr(entry, "runtime_data", None)
     if runtime is None:
         return
@@ -2248,6 +2300,7 @@ def _schedule_history_followup(
             entry.title,
             runtime.history_followups,
         )
+        _note_history_not_run(runtime, trigger, HISTORY_NOT_RUN_FOLLOWUPS)
         return
     runtime.history_followups += 1
 
@@ -2259,9 +2312,10 @@ def _schedule_history_followup(
         current.history_followup = None
         current.history_followup_due = None
         if not entry.options.get(CONF_HISTORY_SYNC, DEFAULT_HISTORY_SYNC):
+            _note_history_not_run(current, trigger, HISTORY_NOT_RUN_OPTION_OFF)
             return
         current.last_history_sync = time.monotonic()
-        hass.async_create_task(_async_request_history_sync(hass, entry))
+        hass.async_create_task(_async_request_history_sync(hass, entry, trigger))
 
     runtime.history_followup = async_call_later(hass, delay, _fire)
     runtime.history_followup_due = time.time() + delay
@@ -2270,6 +2324,7 @@ def _schedule_history_followup(
 async def _async_request_history_sync(
     hass: HomeAssistant,
     entry: MeatPiConfigEntry,
+    trigger: str,
 ) -> None:
     """Run a history catch-up, coalescing concurrent requests.
 
@@ -2277,30 +2332,38 @@ async def _async_request_history_sync(
     at a time, requests arriving meanwhile fold into a single trailing
     re-run. The sync itself never raises. A run that leaves something for
     later (the hour still running, more rows than it could take) books a
-    follow-up timer.
+    follow-up timer. Every run is kept in the entry's record with its
+    ``trigger`` (history_log.py); of requests that fold into one run, the
+    last one names it.
     """
     runtime = getattr(entry, "runtime_data", None)
     if runtime is None:
         return
     runtime.history_sync_pending = True
+    runtime.history_trigger = trigger
     if runtime.history_sync_running:
         return
     runtime.history_sync_running = True
     try:
         while runtime.history_sync_pending:
             runtime.history_sync_pending = False
+            asked_by = runtime.history_trigger or trigger
             result = await async_sync_history(hass, entry)
             # The entry may have been unloaded while the sync was running.
             current = getattr(entry, "runtime_data", None)
             if current is None:
                 return
             current.last_history_result = result
+            if current.history_log is not None:
+                current.history_log.note_run(asked_by, result)
             if not result.ran:
                 # The device was not reached (asleep, out of range): this
                 # run does not hold back the one its next push asks for.
                 current.last_history_sync = 0.0
             if result.followup_in is not None:
-                _schedule_history_followup(hass, entry, result.followup_in)
+                _schedule_history_followup(
+                    hass, entry, result.followup_in, HISTORY_TRIGGER_FOLLOWUP,
+                )
             elif result.ran:
                 current.history_followups = 0
     finally:

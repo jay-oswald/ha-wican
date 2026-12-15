@@ -43,6 +43,8 @@ from custom_components.wican.const import (
     HISTORY_HOUR_SETTLE,
     HISTORY_STATES_MAX_PER_RUN,
     HISTORY_STATES_RECORDER_SCHEMAS,
+    HISTORY_TRIGGER_FOLLOWUP,
+    HISTORY_TRIGGER_PUSH,
     MAX_HISTORY_STATES_STEP,
 )
 from custom_components.wican.exceptions import MeatPiApiError
@@ -559,7 +561,7 @@ async def test_a_run_that_did_not_reach_the_device_does_not_hold_the_next_one(
         side_effect=MeatPiApiError("Cannot connect to host"),
     )
 
-    await _async_request_history_sync(hass, entry)
+    await _async_request_history_sync(hass, entry, HISTORY_TRIGGER_FOLLOWUP)
 
     assert entry.runtime_data.last_history_result.ran is False
     assert entry.runtime_data.last_history_sync == 0.0
@@ -585,19 +587,19 @@ async def test_a_return_is_not_dropped_because_the_hours_follow_up_is_booked(
     runtime.capabilities.has_component.return_value = True
     # a run a few seconds ago left the hour's follow-up booked, 40 min away
     runtime.last_history_sync = _time.monotonic() - 5
-    _schedule_history_followup(hass, entry, 2400)
+    _schedule_history_followup(hass, entry, 2400, HISTORY_TRIGGER_FOLLOWUP)
     hour_due = runtime.history_followup_due
 
-    _schedule_history_sync(hass, entry)  # the push that ended a silence
+    _schedule_history_sync(hass, entry, HISTORY_TRIGGER_PUSH)  # it ended a silence
 
     assert runtime.history_followup is not None
     assert runtime.history_followup_due < hour_due
     assert runtime.history_followup_due - _time.time() <= HISTORY_SYNC_MIN_INTERVAL
 
     # a follow-up that is due sooner than the window's end stays as it is
-    _schedule_history_followup(hass, entry, 3)
+    _schedule_history_followup(hass, entry, 3, HISTORY_TRIGGER_FOLLOWUP)
     soon = runtime.history_followup_due
-    _schedule_history_sync(hass, entry)
+    _schedule_history_sync(hass, entry, HISTORY_TRIGGER_PUSH)
     assert runtime.history_followup_due == soon
     runtime.history_followup()
     runtime.history_followup = None

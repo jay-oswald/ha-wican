@@ -156,6 +156,13 @@ class HistorySyncResult:
     pids_skipped: int = 0
     errors: list[str] = field(default_factory=list)
     watermark: float | None = None
+    # what the first request asked the device (its ``since``: a cursor, a
+    # moment in time, None = from its oldest file) and where its last
+    # answer ended; ``cursor`` is what is kept as the next run's start,
+    # which is further back when rows have to be read again
+    asked: str | None = None
+    end_cursor: str | None = None
+    pull_complete: bool = False  # the device's last page said "nothing more"
     cursor: str | None = None  # the device read cursor saved by this run
     more_pending: bool = False  # the device has more than one run could take
     followup_in: float | None = None  # seconds until a follow-up run is due
@@ -863,6 +870,7 @@ class HistorySync:
         start: str | None = stored
         if start is None and since > 0:
             start = str(int(since))
+        result.asked = start
 
         rows: list[Any] = []
         self._marks = []
@@ -915,6 +923,7 @@ class HistorySync:
             if page.cursor is not None:
                 self._end_cursor = page.cursor
             if not page.more:
+                result.pull_complete = True
                 break
             if page.cursor is None or page.cursor == start:
                 # Device did not advance the cursor; stop rather than loop.
@@ -1469,6 +1478,7 @@ class HistorySync:
                 raw_rows = await self._async_fetch_files(api, result)
             else:
                 result.source = "export"
+                result.end_cursor = self._end_cursor
         except MeatPiApiError as err:
             result.errors.append(f"fetch failed: {err}")
             if isinstance(err, MeatPiApiAuthError):

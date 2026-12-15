@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
+from ipaddress import ip_address
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.components.diagnostics import async_redact_data
+from homeassistant.components.diagnostics import REDACTED, async_redact_data
 from homeassistant.const import CONF_TOKEN, CONF_WEBHOOK_ID
 from homeassistant.helpers import entity_registry as er
 
 from .const import CONF_READS_PUSH_REPLY
 from .device_tls import entry_fingerprint, format_fingerprint
+from .history import HistorySync
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
     from . import MeatPiConfigEntry
+    from .history import HistorySyncResult
 
 # webhook_url embeds the webhook secret in its path; vpn_ip can be a
 # publicly routable address for the device; the token is the app token of
@@ -26,12 +29,43 @@ TO_REDACT = {CONF_WEBHOOK_ID, CONF_TOKEN, "webhook_url", "vpn_ip"}
 ATTRIBUTES_TO_REDACT = {"latitude", "longitude"}
 
 
-def _history_sync_diagnostics(config_entry: MeatPiConfigEntry) -> dict[str, Any] | None:
-    """Summarize the last history catch-up run for diagnostics."""
+async def _history_sync_diagnostics(
+    hass: HomeAssistant, config_entry: MeatPiConfigEntry,
+) -> dict[str, Any] | None:
+    """Summarize the history catch-up for diagnostics.
+
+    The last run since Home Assistant started, in full (its counters and
+    what the device said about its logger, with the device's own list of
+    the last requests it answered); then what is kept across restarts:
+    the marks the next run starts from, and the record of the last runs
+    and of the triggers that started none (history_log.py). None for an
+    entry whose catch-up never ran and was never asked for.
+    """
     runtime = config_entry.runtime_data
     result = runtime.last_history_result
-    if result is None:
+    record = runtime.history_log.as_dict() if runtime.history_log is not None else {}
+    if result is None and not any(record.values()):
         return None
+    summary: dict[str, Any] = {} if result is None else _last_run(result)
+    sync = HistorySync(hass, config_entry)
+    summary.update(
+        {
+            "followup_due": runtime.history_followup_due,
+            "followups_in_a_row": runtime.history_followups,
+            "marks": {
+                "watermark": await sync.async_get_watermark(),
+                "cursor": await sync.async_get_cursor(),
+            },
+            "runs": record.get("runs", []),
+            "not_run": record.get("not_run", {}),
+            "ended_early": record.get("ended_early"),
+        },
+    )
+    return summary
+
+
+def _last_run(result: HistorySyncResult) -> dict[str, Any]:
+    """The counters of the last run since Home Assistant started."""
     return {
         "ran": result.ran,
         "source": result.source,
@@ -49,13 +83,43 @@ def _history_sync_diagnostics(config_entry: MeatPiConfigEntry) -> dict[str, Any]
         "pids_skipped": result.pids_skipped,
         "errors": list(result.errors),
         "watermark": result.watermark,
+        "asked": result.asked,
+        "end_cursor": result.end_cursor,
+        "pull_complete": result.pull_complete,
         "cursor": result.cursor,
         "more_pending": result.more_pending,
         "followup_in": result.followup_in,
-        "followup_due": runtime.history_followup_due,
         "finished_at": result.finished_at,
-        "device": result.device,
+        "device": _device_shown(result.device),
     }
+
+
+def _device_shown(device: dict[str, Any] | None) -> dict[str, Any] | None:
+    """What the device said about its logger, a reader from outside hidden.
+
+    `export.recent` (firmware after 6.0.0-beta.18) names who fetched the log.
+    An address of the home network stays, like the device's own: it tells
+    two readers apart. A VPN or public address is redacted, like `vpn_ip`.
+    """
+    export = device.get("export") if isinstance(device, dict) else None
+    recent = export.get("recent") if isinstance(export, dict) else None
+    if device is None or export is None or not isinstance(recent, list):
+        return device
+    shown = [
+        {**read, "peer": _peer_shown(read.get("peer"))}
+        if isinstance(read, dict)
+        else read
+        for read in recent
+    ]
+    return {**device, "export": {**export, "recent": shown}}
+
+
+def _peer_shown(peer: Any) -> Any:
+    try:
+        home = ip_address(str(peer)).is_private
+    except ValueError:
+        return peer
+    return peer if home else REDACTED
 
 
 def _push_reply_diagnostics(config_entry: MeatPiConfigEntry) -> dict[str, Any]:
@@ -144,7 +208,7 @@ async def async_get_config_entry_diagnostics(
             "fingerprint": format_fingerprint(fingerprint) if fingerprint else None,
             "certificate_changed": config_entry.runtime_data.certificate_changed,
         },
-        "history_sync": _history_sync_diagnostics(config_entry),
+        "history_sync": await _history_sync_diagnostics(hass, config_entry),
         "push_reply": _push_reply_diagnostics(config_entry),
         "runtime_data": {
             "webhook_id": "**REDACTED**",

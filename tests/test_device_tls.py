@@ -46,7 +46,11 @@ from custom_components.wican.config_flow import (
     _async_learn_certificate as _flow_learn_certificate,
     _async_shown_certificate,
 )
-from custom_components.wican.const import CONF_TLS_FINGERPRINT, DOMAIN
+from custom_components.wican.const import (
+    CONF_TLS_FINGERPRINT,
+    DOMAIN,
+    HISTORY_TRIGGER_PUSH,
+)
 from custom_components.wican.device_tls import (
     async_read_certificate,
     async_says_https_off,
@@ -878,7 +882,7 @@ async def test_nothing_goes_on_asking_a_device_whose_certificate_waits(
 
     assert await _async_register_webhook_on_device(hass, _entry(sim)) is False
     runtime.last_history_sync = 0.0
-    _schedule_history_sync(hass, _entry(sim))
+    _schedule_history_sync(hass, _entry(sim), HISTORY_TRIGGER_PUSH)
     await hass.async_block_till_done()
 
     assert api.tls_refused == refused

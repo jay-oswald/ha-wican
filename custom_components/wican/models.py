@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from .devices import MeatPiDeviceProfile
     from .github_releases import GitHubReleasesCoordinator
     from .history import HistorySyncResult
+    from .history_log import HistoryLog
     from .sleep import KeepAwake
 
 
@@ -107,6 +108,12 @@ class MeatPiRuntimeData:
     history_followup: Callable[[], None] | None = None
     history_followups: int = 0
     history_followup_due: float | None = None  # epoch seconds, diagnostics
+    # The record of the catch-up (history_log.py): the last runs with why
+    # each ran and how it ended, the triggers that started none. Read at
+    # setup, kept across restarts, shown in the diagnostics. The trigger
+    # is the reason of the run that is asked for now.
+    history_log: HistoryLog | None = None
+    history_trigger: str | None = None
     # The keep-awake lease Home Assistant holds on the device (sleep.py):
     # wanted through the Keep awake switch or the keep_awake action, set on
     # the device and renewed while it is wanted.

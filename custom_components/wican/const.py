@@ -166,6 +166,36 @@ HISTORY_MAX_FOLLOWUPS = 20
 # hour of EVERY sensor of the installation (recorder/statistics.py,
 # _compile_hourly_statistics). The follow-up's margin above is past this.
 HISTORY_HOUR_SETTLE = 30
+# The record of the catch-up (history_log.py): the last runs with why each
+# ran and how it ended, and the triggers that started none, kept across a
+# restart of Home Assistant for the diagnostics.
+HISTORY_LOG_STORAGE_VERSION = 1
+HISTORY_LOG_MAX_RUNS = 40
+HISTORY_LOG_MAX_ERRORS = 4  # errors of one run kept in its record
+HISTORY_LOG_SAVE_DELAY = 30  # seconds a changed record waits for its write
+# Why a run was asked for.
+HISTORY_TRIGGER_PUSH = "push_after_silence"
+HISTORY_TRIGGER_PROBE = "device_reached"
+HISTORY_TRIGGER_BUTTON = "button"
+HISTORY_TRIGGER_FOLLOWUP = "followup"
+HISTORY_TRIGGER_RATE_LIMIT = "after_rate_limit"
+HISTORY_TRIGGER_KEPT = "kept_hours"
+# Why a trigger started no run.
+HISTORY_NOT_RUN_OPTION_OFF = "option_off"
+HISTORY_NOT_RUN_NO_LOGGER = "no_data_logger"
+HISTORY_NOT_RUN_AUTH = "device_asks_for_its_password"
+HISTORY_NOT_RUN_CERTIFICATE = "certificate_changed"
+HISTORY_NOT_RUN_SHORT_WAKE = "short_wake"
+HISTORY_NOT_RUN_RATE_LIMIT = "rate_limited"
+HISTORY_NOT_RUN_FOLLOWUPS = "followups_used_up"
+# How a run ended.
+HISTORY_OUTCOME_NOT_REACHED = "device_not_reached"
+HISTORY_OUTCOME_ENDED_EARLY = "ended_before_the_newest_file"
+HISTORY_OUTCOME_IMPORTED = "imported"
+HISTORY_OUTCOME_WAITING = "waiting_for_the_hour_to_end"
+HISTORY_OUTCOME_FAILED = "failed"
+HISTORY_OUTCOME_NO_ROWS = "no_new_rows"
+HISTORY_OUTCOME_NOTHING = "nothing_to_import"
 
 # Values of the device itself in its log (firmware 6.0.0-beta.15): rows
 # named ``device.<key>`` with the key of the status push. They fill the
