@@ -14,6 +14,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.const import CONF_WEBHOOK_ID
 from homeassistant.helpers import aiohttp_client
 
+from custom_components.wican import _async_register_webhook_on_device
 from custom_components.wican.const import CONF_POST_INTERVAL, DOMAIN
 
 from tests.conftest import MockConfigEntry
@@ -519,3 +520,66 @@ async def test_webhook_registration_invalid_url_generation(
     
     # No POST should be attempted due to URL generation failure
     assert not mock_session.post.called
+
+
+async def test_webhook_registration_timeout_falls_back_to_next_endpoint(
+    hass: HomeAssistant,
+    mock_session,
+) -> None:
+    """A hanging endpoint only consumes its own timeout budget, not fallback endpoints."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="WiCAN Pro",
+        data={
+            CONF_WEBHOOK_ID: "test_webhook_id",
+            "host": "http://192.168.1.100",
+            "mdns": "http://wican_test.local:80",
+            "vpn_ip": "100.98.7.6",
+            "hw_version": "WiCAN-PRO",
+        },
+        options={CONF_POST_INTERVAL: 10},
+    )
+    entry.add_to_hass(hass)
+
+    ok_response = Mock()
+    ok_response.status = int(HTTPStatus.OK)
+    ok_response.read = AsyncMock(return_value=b"OK")
+
+    attempted_urls: list[str] = []
+
+    async def fake_post(url: str, **kwargs):
+        attempted_urls.append(url)
+        if "100.98.7.6" in url:
+            return ok_response
+        await asyncio.sleep(5)
+        return ok_response
+
+    mock_session.post.side_effect = fake_post
+
+    with (
+        patch(
+            "custom_components.wican.async_get_clientsession",
+            return_value=mock_session,
+        ),
+        patch("custom_components.wican.WEBHOOK_REGISTRATION_TIMEOUT", 0.05),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        attempted_urls.clear()
+        entry.runtime_data.cached_resolved_ip = None
+        entry.runtime_data.cache_timestamp = 0.0
+
+        result = await _async_register_webhook_on_device(
+            hass,
+            entry,
+            max_retries=1,
+        )
+
+    assert result is True
+    assert attempted_urls == [
+        "http://192.168.1.100/api/webhook",
+        "http://wican_test.local/api/webhook",
+        "http://100.98.7.6/api/webhook",
+    ]
+    assert entry.runtime_data.cached_resolved_ip == "100.98.7.6"

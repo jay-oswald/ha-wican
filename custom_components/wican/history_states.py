@@ -31,6 +31,11 @@ Home Assistant itself keeps no second state of an unchanged value). Each
 row takes the attributes of the sensor's newest state. Statistics are not
 touched here: they count every logged row, whatever the spacing.
 
+An on/off value of the car (Charging, Ignition: a binary sensor, see
+binary_sensor.py) is written the same way, as ``on`` and ``off``: when the
+car charged on a drive away from home is read from the History page as
+any other value is.
+
 One run writes ``HISTORY_STATES_MAX_PER_RUN`` states at most. A run that
 would write more widens the spacing for that run (1 s, then doubling) and
 says so in the log and in the diagnostics, instead of cutting the drive
@@ -44,6 +49,7 @@ from dataclasses import dataclass, field
 import logging
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.helpers.recorder import get_instance
 
 from .const import (
@@ -105,6 +111,7 @@ class StateSeries:
     points: list[tuple[float, float]]  # (epoch seconds, logged value)
     convert: Callable[[float], float]  # logged unit -> the unit of the states
     decimals: int = 3
+    on_off: bool = False  # a binary sensor: its states are "on" and "off"
 
 
 @dataclass(slots=True)
@@ -174,6 +181,15 @@ def format_state(value: float, decimals: int) -> str:
     if rounded == int(rounded) and abs(rounded) < 1e15:
         return str(int(rounded))
     return f"{rounded:.{decimals}f}".rstrip("0").rstrip(".")
+
+
+def format_on_off(value: float) -> str:
+    """A logged value as a binary sensor's state reads.
+
+    On for every number but 0, as the binary sensor reads the value of a
+    push (binary_sensor.pid_value_to_is_on).
+    """
+    return STATE_ON if value != 0 else STATE_OFF
 
 
 def points_in_gaps(
@@ -248,7 +264,12 @@ def select_states(
             try:
                 formatted.append(
                     [
-                        (ts, format_state(item.convert(value), item.decimals))
+                        (
+                            ts,
+                            format_on_off(value)
+                            if item.on_off
+                            else format_state(item.convert(value), item.decimals),
+                        )
                         for ts, value in segment
                     ],
                 )

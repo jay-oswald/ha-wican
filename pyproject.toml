@@ -54,6 +54,7 @@ markers = [
     "integration: marks tests as integration tests",
     "unit: marks tests as unit tests",
     "real_webhook_registration: runs the real webhook registration instead of the conftest mock",
+    "real_auth_preflight: the config flow really asks the device whether it wants a password",
 ]
 filterwarnings = [
     # Custom integration warnings can be added here

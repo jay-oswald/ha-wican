@@ -8,16 +8,131 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components import webhook
+from homeassistant.const import CONF_TOKEN
+from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import instance_id
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 from homeassistant.util.network import is_loopback
 from yarl import URL
 
+from .const import AUTH_TOKEN_NAME_PREFIX, DOMAIN, REAUTH_CERTIFICATE
+from .exceptions import MeatPiApiAuthError, MeatPiApiCertificateError
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
+
+
+# ---- the device's admin password (GitHub issue #1106) ---------------------
+
+
+def device_auth_headers(entry: ConfigEntry[Any]) -> dict[str, str]:
+    """The headers that carry this entry's app token to its device.
+
+    Empty for a device without an admin password (no token stored). Every
+    request to the device that does not go through MeatPiApiClient takes
+    them: the webhook registration, the release of a removed entry's
+    webhook, a firmware upload. They belong on those single requests only:
+    the session is Home Assistant's shared one, and a token put on the
+    session would travel to GitHub with the next release check.
+    """
+    token = entry.data.get(CONF_TOKEN)
+    if isinstance(token, str) and token:
+        return {"Authorization": f"Bearer {token}"}
+    return {}
+
+
+async def async_device_token_name(hass: HomeAssistant) -> str:
+    """The name this Home Assistant asks a device to keep its app token under.
+
+    It carries the start of this instance's id: two Home Assistants on one
+    device get a token each, and one that asks again replaces its own.
+    """
+    return f"{AUTH_TOKEN_NAME_PREFIX} {(await instance_id.async_get(hass))[:8]}"
+
+
+@callback
+def note_device_auth_required(hass: HomeAssistant, entry: ConfigEntry[Any]) -> None:
+    """The device answered 401: ask the user for its admin password.
+
+    Starts Home Assistant's reauthentication flow for the entry (once: a
+    flow that is already open stays the only one) and marks the runtime,
+    so that nothing goes on asking a device that refuses. Never the repair
+    issue of a device that cannot be reached: this one answers.
+    """
+    runtime = getattr(entry, "runtime_data", None)
+    if runtime is not None and not runtime.auth_required:
+        runtime.auth_required = True
+        _LOGGER.warning(
+            "%s asks for its admin password%s: Home Assistant cannot use its "
+            "API until it is given under Settings > Devices & services",
+            entry.title,
+            " and refused the stored app token" if entry.data.get(CONF_TOKEN) else "",
+        )
+    entry.async_start_reauth(hass)
+
+
+@callback
+def note_device_certificate_changed(
+    hass: HomeAssistant, entry: ConfigEntry[Any], got: str | None,
+) -> None:
+    """The device does not show the certificate kept for it: ask the user.
+
+    Starts the flow that shows both fingerprints (Home Assistant's
+    reauthentication flow with REAUTH_CERTIFICATE in its data; once: a
+    flow that is already open stays the only one) and marks the runtime,
+    so that nothing goes on asking a device whose identity is in question.
+    ``got`` is the fingerprint the device showed (hex), None when it says
+    its encrypted connection is off. Nothing is sent in clear meanwhile
+    (device_tls.py).
+    """
+    runtime = getattr(entry, "runtime_data", None)
+    if runtime is not None and not runtime.certificate_changed:
+        runtime.certificate_changed = True
+        _LOGGER.warning(
+            "%s %s: Home Assistant does not use its API until this is "
+            "confirmed under Settings > Devices & services",
+            entry.title,
+            "shows another certificate than the one kept for it"
+            if got
+            else "says its encrypted connection is off",
+        )
+    entry.async_start_reauth(hass, data={REAUTH_CERTIFICATE: True})
+
+
+def api_command_error(
+    hass: HomeAssistant, entry: ConfigEntry[Any], err: Exception,
+) -> HomeAssistantError:
+    """The error a command to the device ends with (a button, a service).
+
+    A 401 is told apart: the device asks for its admin password, or the
+    app token is no longer valid. The user is asked for the password, and
+    the message says so where it said "the command failed" before. So is
+    a device that shows another certificate than the kept one: the user
+    is asked to confirm it, and the message says that.
+    """
+    if isinstance(err, MeatPiApiAuthError):
+        note_device_auth_required(hass, entry)
+        return HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="device_auth_required",
+        )
+    if isinstance(err, MeatPiApiCertificateError):
+        note_device_certificate_changed(hass, entry, err.got)
+        return HomeAssistantError(
+            translation_domain=DOMAIN,
+            translation_key="device_certificate_changed",
+        )
+    return HomeAssistantError(
+        translation_domain=DOMAIN,
+        translation_key="api_command_failed",
+        translation_placeholders={"error": str(err)},
+    )
 
 # Chunk size for capped body reads; small enough that the cap overshoots
 # by at most one chunk, large enough not to slow normal bodies down.

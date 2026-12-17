@@ -15,13 +15,18 @@ is loaded (:class:`PidConfigTables`); only what backs an entity is stored.
 
 from __future__ import annotations
 
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from .const import (
     MAX_DYNAMIC_PID_SENSORS,
     MAX_PID_CONFIG_FIELD_LENGTH,
     MAX_PID_KEY_LENGTH,
 )
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
+
+    from . import MeatPiConfigEntry
 
 # The tables of a v6 config section whose rows carry sensors.
 _SENSOR_TABLES: Final[tuple[str, ...]] = ("pids", "filters")
@@ -70,7 +75,8 @@ def trimmed_pid_config(config: Any) -> dict[str, str]:
     return trimmed
 
 
-def _usable_name(name: Any) -> bool:
+def is_usable_pid_key(name: Any) -> bool:
+    """Return True when a device-reported PID key can back a real entity."""
     return isinstance(name, str) and bool(name.strip()) and len(name) <= MAX_PID_KEY_LENGTH
 
 
@@ -88,7 +94,7 @@ def _table_sensors(rows: list[Any]) -> dict[str, dict[str, str]]:
         for parameter in parameters:
             if len(sensors) >= MAX_DYNAMIC_PID_SENSORS:
                 return sensors
-            if isinstance(parameter, dict) and _usable_name(parameter.get("name")):
+            if isinstance(parameter, dict) and is_usable_pid_key(parameter.get("name")):
                 sensors[parameter["name"]] = trimmed_pid_config(parameter)
     return sensors
 
@@ -113,7 +119,7 @@ class PidConfigTables:
             if key in _SENSOR_TABLES and isinstance(value, list):
                 self._tables[key] = _table_sensors(value)
                 took = True
-            elif isinstance(value, dict) and _usable_name(key) and (
+            elif isinstance(value, dict) and is_usable_pid_key(key) and (
                 key in self._by_name or len(self._by_name) < MAX_DYNAMIC_PID_SENSORS
             ):
                 self._by_name[key] = trimmed_pid_config(value)
@@ -126,3 +132,59 @@ class PidConfigTables:
         for table in _SENSOR_TABLES:
             merged.update(self._tables.get(table, {}))
         return merged
+
+
+# Shared per-entry dynamic PID config tables and discovered PID key union
+# across both sensor.py and binary_sensor.py so either platform can persist
+# keys without overwriting the other.
+PID_CONFIG_TABLES: dict[str, PidConfigTables] = {}
+KNOWN_PID_KEYS: dict[str, dict[str, None]] = {}
+
+
+def get_pid_config_tables(entry_id: str) -> PidConfigTables:
+    """Return (creating if needed) the per-entry PID config tables."""
+    tables = PID_CONFIG_TABLES.get(entry_id)
+    if tables is None:
+        tables = PidConfigTables()
+        PID_CONFIG_TABLES[entry_id] = tables
+    return tables
+
+
+def register_pid_key(
+    entry_id: str,
+    pid_key: str,
+    limit: int | None = None,
+) -> bool:
+    """Record a dynamic PID key for persistence, respecting the per-entry cap."""
+    known = KNOWN_PID_KEYS.setdefault(entry_id, {})
+    if pid_key in known:
+        return True
+    cap = MAX_DYNAMIC_PID_SENSORS if limit is None else limit
+    if len(known) >= cap:
+        return False
+    known[pid_key] = None
+    return True
+
+
+def cleanup_entry_pid_state(entry_id: str) -> None:
+    """Remove shared per-entry dynamic PID tracking on entry unload."""
+    PID_CONFIG_TABLES.pop(entry_id, None)
+    KNOWN_PID_KEYS.pop(entry_id, None)
+
+
+def persist_pid_entities(
+    hass: HomeAssistant,
+    config_entry: MeatPiConfigEntry,
+    pid_config: dict[str, Any],
+) -> None:
+    """Persist all known PID keys (sensor + binary_sensor) and trimmed configs."""
+    known_keys = KNOWN_PID_KEYS.get(config_entry.entry_id, {})
+    stored_config = config_entry.data.get("config", {})
+    existing_config = dict(stored_config) if isinstance(stored_config, dict) else {}
+    for pid_key in known_keys:
+        if pid_key in pid_config:
+            existing_config[pid_key] = trimmed_pid_config(pid_config[pid_key])
+    new_data = dict(config_entry.data)
+    new_data["pid_keys"] = list(known_keys)
+    new_data["config"] = existing_config
+    hass.config_entries.async_update_entry(config_entry, data=new_data)

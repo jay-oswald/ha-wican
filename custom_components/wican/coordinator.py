@@ -5,12 +5,14 @@ from __future__ import annotations
 from datetime import timedelta
 import logging
 from math import isfinite
+import re
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import MAX_LENGTH_STATE_STATE, Platform
-from homeassistant.core import callback
+from homeassistant.core import CALLBACK_TYPE, HassJob, HassJobType, callback
 from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.restore_state import async_get as async_get_restore_state
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -28,6 +30,7 @@ from .const import (
     MIN_DEVICE_STALE_SECONDS,
     WICAN_DATA_UPDATE_INTERVAL,
 )
+from .sleep import DeviceSleep, says_short_wake, updated_sleep
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -38,6 +41,26 @@ if TYPE_CHECKING:
     from . import MeatPiConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
+
+# Matches firmware uptime strings like "01:23:45" or "2d 03:04:05".
+_UPTIME_RE = re.compile(r"^(?:(\d+)d\s+)?(\d+):(\d{2}):(\d{2})$")
+
+
+def _parse_uptime_seconds(raw_value: str) -> int | None:
+    """Parse a firmware uptime string or numeric seconds string into seconds."""
+    stripped = raw_value.strip()
+    match = _UPTIME_RE.match(stripped)
+    if match is not None:
+        days = int(match.group(1)) if match.group(1) is not None else 0
+        return (
+            days * 86400
+            + int(match.group(2)) * 3600
+            + int(match.group(3)) * 60
+            + int(match.group(4))
+        )
+    if stripped.isdigit():
+        return int(stripped)
+    return None
 
 # WiCAN is push-based via webhooks, so we don't need frequent polling
 # This is just for fallback/health check
@@ -82,6 +105,12 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._data_gaps: list[tuple[float, float]] = []
         self._key_cap_warned = False
         self._keep_last_values = self._keep_last_values_option()
+        # What the device last said about sleep (firmware 6.0.0-beta.17).
+        self._sleep = DeviceSleep()
+        # A silence ended with a push of a short wake (firmware
+        # 6.0.0-beta.18): its catch-up waits for a normal wake.
+        self._catch_up_waits = False
+        self._staleness_unsub: CALLBACK_TYPE | None = None
 
         super().__init__(
             hass,
@@ -95,6 +124,11 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def last_push(self) -> datetime | None:
         """When the device last pushed data (None before the first push)."""
         return self._last_push
+
+    @property
+    def sleep(self) -> DeviceSleep:
+        """What the device last said about sleep in its pushes."""
+        return self._sleep
 
     def take_data_gaps(self) -> list[tuple[float, float]]:
         """Hand over the silences that ended since the last call."""
@@ -127,13 +161,55 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     @callback
-    def async_options_updated(self) -> None:
-        """Apply a changed keep-last-values option right away.
+    def _cancel_staleness_timer(self) -> None:
+        """Cancel any scheduled one-shot staleness health check."""
+        if self._staleness_unsub is not None:
+            self._staleness_unsub()
+            self._staleness_unsub = None
 
-        Entities only render on coordinator notifications, so a device that
-        is away would keep showing the old choice until its next push.
-        Notify them when (and only when) the option actually changed.
+    @callback
+    def _async_staleness_timeout(self, _now: datetime) -> None:
+        """Run the staleness check when the threshold window expires."""
+        self._staleness_unsub = None
+        self.hass.async_create_task(self.async_refresh())
+
+    @callback
+    def _schedule_staleness_check(self) -> None:
+        """Schedule a one-shot refresh right after the staleness threshold.
+
+        DataUpdateCoordinator.async_set_updated_data() resets the periodic
+        refresh to UPDATE_INTERVAL (300 s), which delays offline detection
+        well past staleness_threshold() (e.g. 120 s at post_interval=15 s).
         """
+        self._cancel_staleness_timer()
+        if (
+            self._shutdown_requested
+            or self._last_push is None
+            or not self.last_update_success
+        ):
+            return
+        remaining = (
+            self.staleness_threshold()
+            - (dt_util.utcnow() - self._last_push).total_seconds()
+        )
+        delay = max(remaining + 0.5, 0.5)
+        job = HassJob(
+            self._async_staleness_timeout,
+            f"{self.name} staleness check",
+            job_type=HassJobType.Callback,
+            cancel_on_shutdown=True,
+        )
+        self._staleness_unsub = async_call_later(self.hass, delay, job)
+
+    async def async_shutdown(self) -> None:
+        """Cancel pending staleness timer alongside base coordinator shutdown."""
+        self._cancel_staleness_timer()
+        await super().async_shutdown()
+
+    @callback
+    def async_options_updated(self) -> None:
+        """Apply changed options (keep-last-values and staleness threshold)."""
+        self._schedule_staleness_check()
         keep_last_values = self._keep_last_values_option()
         if keep_last_values == self._keep_last_values:
             return
@@ -186,6 +262,12 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._last_push is None:
             # No push received yet; stay available while waiting for the device.
             return self._data
+
+        if self._sleep.asleep:
+            # The device said itself that it went to sleep (its last push):
+            # away until it pushes again, however short the time since. It
+            # was logged when that push came.
+            raise UpdateFailed("The device said that it went to sleep")
 
         threshold = self.staleness_threshold()
         elapsed = (dt_util.utcnow() - self._last_push).total_seconds()
@@ -268,6 +350,7 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.async_restore_last_push()
         # Initialize with empty data - webhook pushes will populate it
         await self.async_refresh()
+        self._schedule_staleness_check()
 
     def handle_webhook_data(self, data: dict[str, Any]) -> bool:
         """Handle incoming webhook data.
@@ -275,9 +358,10 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         This is called by the webhook handler when new data arrives.
         It updates the coordinator's data and notifies all listeners.
 
-        Returns True when this push ended a data gap (the device had been
-        silent past the staleness threshold) — the trigger for the SD-card
-        history backfill.
+        Returns True when this push is the one to start the SD-card history
+        backfill at: it ended a data gap (the device had been silent past
+        the staleness threshold), or a push of a short wake did and the
+        backfill waited for this one (_catch_up_due).
         """
         # Defensive: ignore malformed (non-object) payloads instead of raising,
         # so a misbehaving device cannot break state updates for others.
@@ -318,9 +402,14 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     MAX_COORDINATOR_KEYS,
                 )
 
+        # What the push says about sleep, before anything is notified: the
+        # entities read it.
+        was_asleep = self._sleep.asleep
+        self._sleep = updated_sleep(self._sleep, data.get("status"), dt_util.utcnow())
+
         # Record the push time so the health-check can detect a stale device.
         self._last_push = dt_util.utcnow()
-        if not self.last_update_success:
+        if not self.last_update_success and not self._sleep.asleep:
             _LOGGER.info("%s is pushing again", self.config_entry.title)
 
         # Notify all entities that data has been updated (also marks the
@@ -335,7 +424,68 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "Unexpected error while notifying entities of new WiCAN data",
             )
 
-        return resumed_after_gap
+        if self._sleep.asleep:
+            self._async_note_asleep(first=not was_asleep)
+
+        # After the note above: a device that said it goes to sleep is away
+        # from this push on. It has no time left to run out, and the timer
+        # of its push before is stopped.
+        self._schedule_staleness_check()
+
+        return self._catch_up_due(resumed_after_gap, data.get("status"))
+
+    def _catch_up_due(self, gap_ended: bool, status: Any) -> bool:
+        """Whether the catch-up of a gap starts at this push.
+
+        At the push that ended the gap, unless that push says the device is
+        in a short wake (firmware 6.0.0-beta.18): it is up for seconds, to
+        send something, and a pull of its log would be cut in the middle.
+        The catch-up then waits for the first push that does not say so,
+        the first one of a normal wake, however soon after the short wake
+        that one comes. The gap itself is kept until the log is read
+        (take_data_gaps).
+        """
+        if says_short_wake(status):
+            self._catch_up_waits = self._catch_up_waits or gap_ended
+            return False
+        waited, self._catch_up_waits = self._catch_up_waits, False
+        return gap_ended or waited
+
+    def hold_catch_up(self) -> bool:
+        """Hold a catch-up that is asked for while the device is in a short wake.
+
+        A push of a short wake asks for none (_catch_up_due), but a probe
+        that such a push set off (a new address, a new firmware version)
+        and that reached the device does. True: it is held, and the first
+        push of a normal wake starts it.
+        """
+        if not self._sleep.short_wake:
+            return False
+        self._catch_up_waits = True
+        return True
+
+    @callback
+    def _async_note_asleep(self, *, first: bool) -> None:
+        """The device said in this push that it goes to sleep.
+
+        It is away from this push on, not after the minutes of silence the
+        health-check waits for, and the entities follow at once. Said once,
+        at info level: a device that goes to sleep does what it should.
+        """
+        if first:
+            wakes_at = self._sleep.wakes_at
+            _LOGGER.info(
+                "%s went to sleep (%s); it wakes %s",
+                self.config_entry.title,
+                self._sleep.cause,
+                f"at {wakes_at.isoformat(timespec='seconds')} or by its battery voltage"
+                if wakes_at is not None
+                else "by its battery voltage",
+            )
+        self.last_update_success = False
+        self.last_exception = UpdateFailed("The device said that it went to sleep")
+        # (this class's async_update_listeners contains a failing listener)
+        self.async_update_listeners()
 
     def _validate_device_identity(self, data: dict[str, Any]) -> None:
         """Ensure device identity hasn't changed.
@@ -450,6 +600,9 @@ class MeatPiDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         raw_value, numeric_part,
                     )
                     return raw_value
+
+        if key == "uptime":
+            return _parse_uptime_seconds(raw_value)
 
         # Generic numeric string conversion
         cleaned = raw_value.replace(".", "", 1).replace("-", "", 1)

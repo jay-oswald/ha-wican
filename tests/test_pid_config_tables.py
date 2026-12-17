@@ -449,6 +449,87 @@ async def test_class_that_is_only_a_total_is_dropped(
     assert "not a valid unit for the device class" not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("pid_key", "value", "cfg", "expected_class", "expected_state_class"),
+    [
+        (
+            "KWH_CHARGED",
+            1234.5,
+            {"unit": "kWh", "class": "energy"},
+            "energy",
+            "total_increasing",
+        ),
+        (
+            "KWH_DISCHARGED",
+            1100.2,
+            {"unit": "kWh", "class": "energy"},
+            "energy",
+            "total_increasing",
+        ),
+        (
+            "ODOMETER",
+            50000,
+            {"unit": "km", "class": "distance"},
+            "distance",
+            "total_increasing",
+        ),
+        (
+            "TIME_AT_100_SOC",
+            120,
+            {"unit": "s", "class": "duration"},
+            "duration",
+            "total_increasing",
+        ),
+        (
+            "HV_KWH_R",
+            28.4,
+            {"unit": "kWh", "class": "energy"},
+            "energy_storage",
+            "measurement",
+        ),
+        (
+            "HV_CAPACITY_KWH",
+            32.0,
+            {"unit": "kWh", "class": "energy"},
+            "energy_storage",
+            "measurement",
+        ),
+        (
+            "HV_C_V_MIN_NO",
+            14,
+            {"unit": "none", "class": "none"},
+            None,
+            "measurement",
+        ),
+    ],
+)
+async def test_lifetime_counters_energy_levels_and_dimensionless_pids(
+    device: MeatPiDeviceSimulator,
+    caplog: pytest.LogCaptureFixture,
+    pid_key: str,
+    value: float,
+    cfg: dict[str, str],
+    expected_class: str | None,
+    expected_state_class: str | None,
+) -> None:
+    """Lifetime counters keep total_increasing, energy levels map to energy_storage.
+
+    A number without a unit stays a measurement: an install that has
+    statistics for it would get a repair issue of the recorder for a sensor
+    that lost its state class.
+    """
+    await device.async_setup()
+    await device.push_and_settle(
+        {**device.status(), **device.pids({pid_key: value}, {pid_key: cfg})},
+    )
+
+    state = _state(device, pid_key)
+    assert state.attributes.get("device_class") == expected_class
+    assert state.attributes.get("state_class") == expected_state_class
+    assert "impossible considering device class" not in caplog.text
+    assert "not a valid unit for the device class" not in caplog.text
+
+
 def test_what_a_device_can_make_the_integration_remember_is_capped() -> None:
     """Neither a table nor the 4.x map grows past the number of sensors."""
     too_many = MAX_DYNAMIC_PID_SENSORS + 5

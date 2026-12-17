@@ -48,6 +48,7 @@ from .const import (
     DOMAIN,
     MANUFACTURER,
 )
+from .definitions import release_definitions
 from .devices import CatalogSensorDef, MeatPiDeviceProfile, apply_catalog
 from .helpers import async_read_capped
 
@@ -280,23 +281,40 @@ class _CatalogManager:
         )
         self._lock = asyncio.Lock()
         self._loaded = False
+        # Whether the catalog in use was loaded for the release-definitions
+        # option, so a change of the option loads it again.
+        self._from_release = False
         self._last_attempt = 0.0
         self.policy = IntegrationPolicy()
 
     async def async_ensure_loaded(self) -> None:
-        """Apply the best available catalog; kick off a refresh if due."""
+        """Apply the best available catalog; kick off a refresh if due.
+
+        With the release-definitions option on, the bundled catalog alone,
+        never refreshed.
+        """
+        from_release = release_definitions(self._hass)
         async with self._lock:
-            if not self._loaded:
-                await self._async_load_local()
+            if not self._loaded or from_release != self._from_release:
+                await self._async_load_local(from_release=from_release)
                 self._loaded = True
+                self._from_release = from_release
+                self._last_attempt = 0.0
+        if from_release:
+            return
         if self._refresh_due():
             self._last_attempt = time.monotonic()
             self._hass.async_create_task(self.async_refresh())
 
-    async def _async_load_local(self) -> None:
-        """Apply the stored catalog, falling back to the bundled copy."""
-        stored = await self._store.async_load()
-        raw = stored.get("catalog") if isinstance(stored, dict) else None
+    async def _async_load_local(self, *, from_release: bool) -> None:
+        """Apply the stored catalog, falling back to the bundled copy.
+
+        ``from_release``: the bundled copy only.
+        """
+        raw = None
+        if not from_release:
+            stored = await self._store.async_load()
+            raw = stored.get("catalog") if isinstance(stored, dict) else None
         profiles = parse_catalog(raw) if raw is not None else None
         source = "stored"
         if profiles is None:
@@ -322,9 +340,15 @@ class _CatalogManager:
         return True
 
     async def async_refresh(self) -> bool:
-        """Fetch the remote catalog and apply/persist it if valid."""
+        """Fetch the remote catalog and apply/persist it if valid.
+
+        Nothing is fetched while the release's definitions are asked for,
+        and a fetch that ends after they were asked for is not applied.
+        """
+        if release_definitions(self._hass):
+            return False
         raw = await _async_fetch_remote(self._hass)
-        if raw is None:
+        if raw is None or release_definitions(self._hass):
             return False
         profiles = parse_catalog(raw)
         if profiles is None:

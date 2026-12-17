@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -14,9 +15,60 @@ from .const import DOMAIN, MANUFACTURER
 from .coordinator import MeatPiDataUpdateCoordinator
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from homeassistant.const import Platform
+    from homeassistant.core import HomeAssistant
     from homeassistant.helpers.entity import EntityDescription
+    from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
     from . import MeatPiConfigEntry
+
+
+@callback
+def async_add_once_reported(
+    hass: HomeAssistant,
+    config_entry: MeatPiConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+    platform: Platform,
+    key: str,
+    reported: Callable[[], bool],
+    make: Callable[[], MeatPiEntity],
+) -> None:
+    """Add an entity that belongs to a device that reports its value.
+
+    Added at the device's first push that carries the value (``reported``
+    says so), and at once for an entry that had the entity before. A device
+    on a firmware without the value never gets an entity without one.
+    """
+    coordinator = config_entry.runtime_data.coordinator
+    known = (
+        er.async_get(hass).async_get_entity_id(
+            platform, DOMAIN, f"{config_entry.entry_id}_{key}",
+        )
+        is not None
+    )
+    added = False
+
+    @callback
+    def _async_add() -> None:
+        nonlocal added
+        if added or not (known or reported()):
+            return
+        added = True
+        async_add_entities([make()])
+
+    _async_add()
+    config_entry.async_on_unload(coordinator.async_add_listener(_async_add))
+
+
+# The device info's constructor, for a call that takes some of its keyword
+# arguments from a dictionary (the fields that are given only when known).
+# On a Home Assistant before 2026.12 the device info is a typed dictionary,
+# and mypy refuses keyword arguments from a plain dictionary there; from
+# 2026.12 on it is a dataclass and takes them. Called through this name, the
+# one call is clean under mypy on both.
+make_device_info: Callable[..., DeviceInfo] = DeviceInfo
 
 
 class MeatPiEntity(CoordinatorEntity[MeatPiDataUpdateCoordinator]):
@@ -109,22 +161,24 @@ class MeatPiEntity(CoordinatorEntity[MeatPiDataUpdateCoordinator]):
         # The device-reported hardware version is the most precise model
         # string; fall back to the profile's display model until it arrives.
         profile = self.config_entry.runtime_data.device_profile
-        device_info = DeviceInfo(
+
+        # The MAC address connection (from firmware) and the serial number
+        # (the device_id) are given only when known. Device infos are
+        # dataclasses since Home Assistant 2026.12, so they are passed to the
+        # constructor rather than set by key afterwards (deprecated).
+        optional: dict[str, Any] = {}
+        mac_address = info.get("mac")
+        if mac_address:
+            optional["connections"] = {(CONNECTION_NETWORK_MAC, mac_address)}
+        if info.get("device_id"):
+            optional["serial_number"] = info.get("device_id")
+
+        return make_device_info(
             identifiers={(DOMAIN, device_id)},
             manufacturer=profile.manufacturer,
             model=info.get("hw_version") or profile.model,
             name=self.config_entry.title,
             sw_version=info.get("fw_version", "Unknown"),
             configuration_url=config_url,
+            **optional,
         )
-
-        # Add MAC address connection if available (from firmware)
-        mac_address = info.get("mac")
-        if mac_address:
-            device_info["connections"] = {(CONNECTION_NETWORK_MAC, mac_address)}
-
-        # Add serial number if device_id available
-        if info.get("device_id"):
-            device_info["serial_number"] = info.get("device_id")
-
-        return device_info

@@ -1194,3 +1194,137 @@ async def test_zeroconf_rediscovery_keeps_the_address_the_device_reports(
     assert result["type"] == FlowResultType.ABORT
     assert result["reason"] == "already_configured"
     assert dict(entry.data) == before
+
+
+async def test_address_tokens_keep_what_is_no_url(hass: HomeAssistant) -> None:
+    """An address yarl cannot parse is compared as it was typed."""
+    from custom_components.wican.config_flow import _address_tokens
+
+    # An unclosed IPv6 bracket makes yarl raise ValueError.
+    assert _address_tokens("http://[::1") == {"http://[::1"}
+
+
+async def test_no_address_matches_no_entry(hass: HomeAssistant) -> None:
+    """Without an address to compare, no entry is matched and none refreshed."""
+    from custom_components.wican.config_flow import ConfigFlow
+
+    flow = ConfigFlow()
+    flow.hass = hass
+    flow.context = {}
+
+    assert flow._entry_matching_address(set()) is None
+    # No unique id and nothing to update: it returns before it looks for an entry.
+    flow._refresh_configured_entry({})
+    assert hass.config_entries.async_entries(DOMAIN) == []
+
+
+async def test_zeroconf_meatpi_service_with_unknown_type_is_generic(
+    hass: HomeAssistant,
+    mock_aiohttp_session,
+) -> None:
+    """A device type this version does not know, on the MeatPi service, is generic."""
+    discovery_info = ZeroconfServiceInfo(
+        ip_address="192.168.1.101",
+        ip_addresses=["192.168.1.101"],
+        hostname="meatpi_new.local.",
+        name="NewThing._meatpi._tcp.local.",
+        port=80,
+        type="_meatpi._tcp.local.",
+        properties={"mac": b"AA:BB:CC:DD:EE:01", "device_type": b"not_made_yet"},
+    )
+    with (
+        patch(
+            "homeassistant.components.onboarding.async_is_onboarded",
+            return_value=True,
+        ),
+        patch(
+            "custom_components.wican._async_register_webhook_on_device",
+            return_value=True,
+        ),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": config_entries.SOURCE_ZEROCONF},
+            data=discovery_info,
+        )
+        assert result["type"] == FlowResultType.FORM
+
+        result2 = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {},
+        )
+        await hass.async_block_till_done()
+
+    assert result2["type"] == FlowResultType.CREATE_ENTRY
+    assert result2["data"]["device_type"] == "meatpi"
+
+
+async def test_zeroconf_adopts_manual_entry_by_device_id_after_ip_change(
+    hass: HomeAssistant,
+) -> None:
+    """Zeroconf adopts an existing manual entry by device_id even after its IP changed."""
+    existing = MockConfigEntry(
+        domain=DOMAIN,
+        title="Manual Car",
+        unique_id="http://192.168.1.50",
+        data={
+            CONF_WEBHOOK_ID: "manual_webhook",
+            "host": "http://192.168.1.50",
+            "device_id": "abc123def456",
+        },
+    )
+    existing.add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_ZEROCONF},
+        data=ZeroconfServiceInfo(
+            ip_address="192.168.1.99",
+            ip_addresses=["192.168.1.99"],
+            hostname="wican_abc123def456.local.",
+            name="WiCAN-WebServer._wican._tcp.local.",
+            port=80,
+            type="_wican._tcp.local.",
+            properties={"mac": b"AA:BB:CC:DD:EE:FF", "device_id": b"abc123def456"},
+        ),
+    )
+
+    assert result["type"] == FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert existing.unique_id == "aabbccddeeff"
+    assert existing.data["host"] == "http://192.168.1.99"
+    assert existing.data["mdns"] == "http://wican_abc123def456.local"
+
+
+async def test_zeroconf_does_not_adopt_different_device_id(
+    hass: HomeAssistant,
+) -> None:
+    """A different device_id with no address overlap proceeds to confirmation."""
+    existing = MockConfigEntry(
+        domain=DOMAIN,
+        title="Other Car",
+        unique_id="http://192.168.1.50",
+        data={
+            CONF_WEBHOOK_ID: "other_webhook",
+            "host": "http://192.168.1.50",
+            "device_id": "different_device",
+        },
+    )
+    existing.add_to_hass(hass)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_ZEROCONF},
+        data=ZeroconfServiceInfo(
+            ip_address="192.168.1.99",
+            ip_addresses=["192.168.1.99"],
+            hostname="wican_new.local.",
+            name="WiCAN-WebServer._wican._tcp.local.",
+            port=80,
+            type="_wican._tcp.local.",
+            properties={"mac": b"11:22:33:44:55:66", "device_id": b"brand_new_device"},
+        ),
+    )
+
+    assert result["type"] == FlowResultType.FORM
+    assert result["step_id"] == "zeroconf_confirm"

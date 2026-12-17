@@ -136,7 +136,7 @@ async def test_nonfinite_floats_injected_internally_are_dropped(
             "status": {
                 "device_id": device.device_id,
                 "batt_voltage": float("nan"),
-                "uptime": "up",
+                "uptime": "00:01:00",
             },
             "autopid_data": {"RPM": float("inf"), "SPEED": 55},
             "config": {},
@@ -145,7 +145,7 @@ async def test_nonfinite_floats_injected_internally_are_dropped(
     await device.hass.async_block_till_done()
 
     assert device.hass.states.get("sensor.wican_sim_battery_voltage").state == "unknown"
-    assert device.hass.states.get("sensor.wican_sim_uptime").state == "up"
+    assert device.hass.states.get("sensor.wican_sim_uptime").state == "60"
     assert device.hass.states.get("sensor.wican_sim_speed").state == "55"
     # The non-finite RPM was dropped: the sensor shows no value rather than
     # wedging the pipeline.

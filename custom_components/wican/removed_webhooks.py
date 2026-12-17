@@ -40,7 +40,7 @@ from .const import (
 from .helpers import async_read_capped
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Mapping
 
     from aiohttp import ClientSession
     from aiohttp.web import Request, Response
@@ -170,14 +170,30 @@ def settings_name_webhook(settings: dict[str, Any], webhook_ids: Collection[str]
 
 
 async def async_release_webhook_at(
-    session: ClientSession, endpoint: URL, webhook_ids: Collection[str],
+    session: ClientSession,
+    endpoint: URL,
+    webhook_ids: Collection[str],
+    *,
+    headers: Mapping[str, str] | None = None,
+    tls: Mapping[str, Any] | None = None,
 ) -> bool | None:
     """Clear the device's webhook at one address when it is still one of ours.
 
+    ``headers`` carry the removed entry's app token to a device with an
+    admin password (helpers.device_auth_headers); without one the requests
+    go out as they always did. ``tls`` is what the requests to a device
+    with a kept certificate must check (device_tls.device_request, which
+    also gives the https ``endpoint``); a device that shows another
+    certificate gets no request, and the caller takes that as no answer.
+
     True: cleared. False: the device answered and keeps its settings.
-    None: no usable answer at this address, another one may give it.
+    None: no usable answer at this address, another one may give it (a
+    device that refuses the token answers 401: no usable answer either).
     """
-    response = await session.get(str(endpoint))
+    # Only what the device needs: an open device is asked as before.
+    extra: dict[str, Any] = {"headers": dict(headers)} if headers else {}
+    extra.update(tls or {})
+    response = await session.get(str(endpoint), **extra)
     body = await async_read_capped(response, WEBHOOK_SETTINGS_MAX_BYTES)
     if response.status != HTTPStatus.OK or body is None:
         return None
@@ -197,7 +213,7 @@ async def async_release_webhook_at(
             endpoint,
         )
         return False
-    response = await session.delete(str(endpoint))
+    response = await session.delete(str(endpoint), **extra)
     await response.read()
     if response.status >= HTTPStatus.MULTIPLE_CHOICES:
         return None
