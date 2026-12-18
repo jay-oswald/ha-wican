@@ -345,7 +345,24 @@ async def test_legacy_config_map_still_gives_the_unit(
         ("minutes", "duration", "min", "duration"),
         ("hours", "none", "h", None),
         ("volts", "voltage", "V", "voltage"),
+        ("volt", "voltage", "V", "voltage"),
+        ("millivolts", "voltage", "mV", "voltage"),
+        ("amps", "current", "A", "current"),
+        ("amp", "current", "A", "current"),
+        ("milliamps", "current", "mA", "current"),
+        ("watts", "power", "W", "power"),
+        ("watt", "power", "W", "power"),
+        ("kilowatts", "power", "kW", "power"),
+        ("degK", "temperature", "K", "temperature"),
+        ("sec", "duration", "s", "duration"),
+        ("mins", "duration", "min", "duration"),
+        ("hour", "duration", "h", "duration"),
+        ("kph", "speed", "km/h", "speed"),
+        ("km/hr", "speed", "km/h", "speed"),
         ("Encoded", "none", None, None),
+        ("N/A", "none", None, None),
+        ("-", "none", None, None),
+        ("None", "none", None, None),
         # Spellings Home Assistant shares stay as they are.
         ("kPa", "pressure", "kPa", "pressure"),
         ("mA", "current", "mA", "current"),
@@ -370,6 +387,17 @@ def test_firmware_unit_spelling_becomes_home_assistants(
 
     assert description.native_unit_of_measurement == unit
     assert description.device_class == device_class
+
+
+@pytest.mark.parametrize("placeholder", ["None", "N/A", "-"])
+def test_placeholder_config_units_fall_back_to_params_json(placeholder: str) -> None:
+    """Case-insensitive placeholder strings fall back to params.json, unlike Encoded."""
+    soc_desc = _build_pid_entity_description("SOC", {"unit": placeholder})
+    assert soc_desc.native_unit_of_measurement == "%"
+    assert soc_desc.device_class == "battery"
+
+    encoded_desc = _build_pid_entity_description("SOC", {"unit": "Encoded", "class": "none"})
+    assert encoded_desc.native_unit_of_measurement is None
 
 
 @pytest.mark.parametrize(
