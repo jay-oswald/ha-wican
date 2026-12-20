@@ -30,14 +30,19 @@ from .const import (
     BATTERY_LOW_TIME_KEY,
     BATTERY_PROTECT_TIME_KEY,
     DOMAIN,
+    DTC_CODE_MAX_LENGTH,
+    DTC_MAX_CODES,
     LAST_SEEN_KEY,
     MAX_DYNAMIC_PID_SENSORS,
     MAX_PID_CONFIG_FIELD_LENGTH,
     PID_VALUE_DECIMALS,
+    SIGNAL_CAPABILITIES_UPDATED,
     SLEEP_STATE_ASLEEP,
     SLEEP_STATE_KEY,
     SLEEP_STATES,
+    TROUBLE_CODES_KEY,
 )
+from .dtc import TroubleCode
 from .entity import MeatPiEntity, async_add_once_reported
 from .param_loader import (
     get_param_device_class,
@@ -616,6 +621,48 @@ def _async_setup_reported_sensors(
     )
 
 
+@callback
+def _async_setup_trouble_codes_sensor(
+    hass: HomeAssistant,
+    config_entry: MeatPiConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """Add the Trouble codes sensor to a device whose firmware keeps the report.
+
+    Added when the capability probe finds the route (a device asleep at the
+    start, or updated to such a firmware later, gets it then), and at once
+    for an entry that had it before, so that its last state stands while
+    the device sleeps. A device without the route never gets one.
+    """
+    known = (
+        er.async_get(hass).async_get_entity_id(
+            Platform.SENSOR, DOMAIN, f"{config_entry.entry_id}_{TROUBLE_CODES_KEY}",
+        )
+        is not None
+    )
+    added = False
+
+    @callback
+    def _async_add() -> None:
+        nonlocal added
+        runtime = getattr(config_entry, "runtime_data", None)
+        if added or runtime is None or runtime.trouble_codes is None:
+            return
+        if not (known or runtime.capabilities.trouble_codes):
+            return
+        added = True
+        async_add_entities([MeatPiTroubleCodesSensorEntity(config_entry)])
+
+    _async_add()
+    config_entry.async_on_unload(
+        async_dispatcher_connect(
+            hass,
+            f"{SIGNAL_CAPABILITIES_UPDATED}_{config_entry.entry_id}",
+            _async_add,
+        ),
+    )
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: MeatPiConfigEntry,
@@ -643,6 +690,7 @@ async def async_setup_entry(
         )
 
     _async_setup_reported_sensors(hass, config_entry, async_add_entities)
+    _async_setup_trouble_codes_sensor(hass, config_entry, async_add_entities)
 
     DYNAMIC_PID_SENSORS[config_entry.entry_id] = {}
     get_pid_config_tables(config_entry.entry_id)
@@ -1017,6 +1065,124 @@ class MeatPiBatteryLowTimeSensorEntity(MeatPiEntity, RestoreSensor):
         volts = state.attributes.get(ATTR_VOLTAGE) if state is not None else None
         if isinstance(volts, (int, float)) and not isinstance(volts, bool):
             self._restored_volts = float(volts)
+        await super().async_added_to_hass()
+
+
+def _restored_codes(value: Any) -> list[TroubleCode]:
+    """The codes a Trouble codes sensor showed before a restart."""
+    if not isinstance(value, list):
+        return []
+    codes: list[TroubleCode] = []
+    for item in value[:DTC_MAX_CODES]:
+        code = item.get("code") if isinstance(item, dict) else None
+        if not isinstance(code, str) or not 0 < len(code) <= DTC_CODE_MAX_LENGTH:
+            continue
+        kind, ecu, description = (item.get(key) for key in ("kind", "ecu", "description"))
+        codes.append(
+            TroubleCode(
+                code=code,
+                kind=kind if isinstance(kind, str) else None,
+                ecu=ecu if isinstance(ecu, str) else None,
+                description=description if isinstance(description, str) else None,
+            ),
+        )
+    return codes
+
+
+class MeatPiTroubleCodesSensorEntity(MeatPiEntity, RestoreSensor):
+    """The car's trouble codes, as the device's last scan found them.
+
+    The state is the number of distinct codes (a code that is stored and
+    permanent, or that two control units report, counts once). Unknown
+    while the device has not finished a scan since it started: that is not
+    "no codes". The ``codes`` attribute lists each code with its kind
+    (stored, pending, permanent), its control unit and the description the
+    code databases on the device have for it, at most DTC_MAX_CODES of
+    them; ``mil``, ``last_scan``, ``ecus``, ``scanning`` and ``enabled``
+    (trouble codes switched on on the device) go with it.
+
+    The report is read at a push only (dtc.py): a sleeping device is never
+    woken for it. A reading of the car: unavailable while the device is
+    away, or held with the keep-last-values option. After a restart of
+    Home Assistant what it showed before stands until the device is read.
+    """
+
+    __slots__ = ("_restored_attributes", "_restored_value")
+
+    _keeps_last_value = True
+
+    def __init__(self, config_entry: MeatPiConfigEntry) -> None:
+        super().__init__(
+            config_entry,
+            MeatPiSensorEntityDescription(
+                key=TROUBLE_CODES_KEY,
+                translation_key=TROUBLE_CODES_KEY,
+                state_class=SensorStateClass.MEASUREMENT,
+            ),
+        )
+        self._restored_value: int | None = None
+        self._restored_attributes: dict[str, Any] = {}
+
+    @property
+    def native_value(self) -> int | None:
+        """The number of codes, or the one from before a restart."""
+        trouble_codes = self.config_entry.runtime_data.trouble_codes
+        report = trouble_codes.report if trouble_codes is not None else None
+        if report is None:
+            return self._restored_value
+        return report.count if report.valid else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """The codes and what the device says about its scan."""
+        trouble_codes = self.config_entry.runtime_data.trouble_codes
+        report = trouble_codes.report if trouble_codes is not None else None
+        if report is None:
+            return self._restored_attributes
+        return {
+            "codes": [code.as_dict() for code in report.codes[:DTC_MAX_CODES]],
+            "mil": report.mil,
+            "last_scan": report.scanned_at,
+            "ecus": report.ecus,
+            "scanning": report.scanning,
+            "enabled": report.enabled,
+        }
+
+    @callback
+    def _async_handle_event(self, webhook_id: str, data: dict[str, str]) -> None:
+        """Handle webhook event (this sensor follows the report)."""
+
+    async def async_added_to_hass(self) -> None:
+        """Take what was shown before a restart; follow the report from now on."""
+        last = await self.async_get_last_sensor_data()
+        value = last.native_value if last is not None else None
+        if isinstance(value, (int, float, str, Decimal)):
+            try:
+                self._restored_value = int(value)
+            except ValueError:
+                self._restored_value = None
+        state = await self.async_get_last_state()
+        trouble_codes = self.config_entry.runtime_data.trouble_codes
+        if state is not None:
+            codes = _restored_codes(state.attributes.get("codes"))
+            last_scan = state.attributes.get("last_scan")
+            self._restored_attributes = {
+                "codes": [code.as_dict() for code in codes],
+                "mil": state.attributes.get("mil"),
+                "last_scan": dt_util.parse_datetime(last_scan)
+                if isinstance(last_scan, str)
+                else None,
+                "ecus": state.attributes.get("ecus"),
+                "scanning": False,
+                "enabled": state.attributes.get("enabled"),
+            }
+            if trouble_codes is not None and self._restored_value is not None:
+                # What the sensor showed is known: a code is new only after it.
+                trouble_codes.async_seed_known(codes)
+        if trouble_codes is not None:
+            self.async_on_remove(
+                trouble_codes.async_add_listener(self.async_write_ha_state),
+            )
         await super().async_added_to_hass()
 
 

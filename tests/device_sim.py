@@ -412,6 +412,16 @@ class SimulatedDeviceApi:
     or ``"error"`` (a 500). False (the default) is an older firmware: the
     status has no lease, the other routes are not there.
 
+    The trouble codes (firmware 6): :attr:`dtc_supported` True is a firmware
+    with the report. ``GET /api/autopid/dtc`` then answers
+    :attr:`dtc_answer`, ``POST /api/autopid/dtc/scan`` starts a scan
+    (:attr:`dtc_scans` counts them; :attr:`dtc_scan_refusal` is a ``(status,
+    error text)`` answered instead), and ``POST /api/autopid/dtc/clear`` is
+    served too, so that a test can see it is never asked for.
+    :attr:`dtc_fault` makes ``GET /api/autopid/dtc`` go wrong: ``"offline"``,
+    ``"auth"`` (a 401) or ``"error"`` (a 500). False (the default) is a
+    firmware without them: every such route is a 404.
+
     The encrypted connection (firmware 6.0.0-beta.18): :meth:`enable_https`
     gives the device a certificate (:attr:`certificate`, its SHA-256) and
     answers on ``https://<host>`` as well. Without one the device is a
@@ -513,6 +523,12 @@ class SimulatedDeviceApi:
         self.sleep_refusal: tuple[int, str] | None = None
         self.keep_awake_refusal: tuple[int, str] | None = None
         self.sleep_status_fault: str | None = None
+        # The trouble codes (see the class docstring).
+        self.dtc_supported = False
+        self.dtc_answer: Any = {"enabled": True, "scanning": False, "report": {"valid": False}}
+        self.dtc_fault: str | None = None
+        self.dtc_scan_refusal: tuple[int, str] | None = None
+        self.dtc_scans = 0
         # The encrypted connection (see the class docstring).
         self.certificate: bytes | None = None
         self.https_running = True
@@ -555,6 +571,9 @@ class SimulatedDeviceApi:
             ("delete", "/api/sleep/keep_awake"),
             ("post", "/api/sleep/now"),
             ("get", "/api/auth/state"),
+            ("get", "/api/autopid/dtc"),
+            ("post", "/api/autopid/dtc/scan"),
+            ("post", "/api/autopid/dtc/clear"),
         ):
             getattr(self._aioclient_mock, method)(
                 str(base_url.with_path(path)), side_effect=self._respond,
@@ -835,6 +854,25 @@ class SimulatedDeviceApi:
             {**status, "pending": "request", "sleep_in_s": 3, "wake_after_s": wake_after},
         )
 
+    def _dtc(self, method: str, url: URL) -> AiohttpClientMockResponse:
+        """Serve the trouble code routes as firmware 6 does."""
+        if not self.dtc_supported:
+            return self._json(method, url, {"error": "unknown route"}, status=404)
+        if url.path == "/api/autopid/dtc":
+            if self.dtc_fault == "offline":
+                raise aiohttp.ClientConnectionError("simulated: lost at /api/autopid/dtc")
+            if self.dtc_fault is not None:
+                code = 401 if self.dtc_fault == "auth" else 500
+                return self._json(method, url, {"error": "simulated"}, status=code)
+            return self._json(method, url, self.dtc_answer)
+        if url.path == "/api/autopid/dtc/scan":
+            if self.dtc_scan_refusal is not None:
+                code, error = self.dtc_scan_refusal
+                return self._json(method, url, {"error": error}, status=code)
+            self.dtc_scans += 1
+            return self._json(method, url, {"started": True}, status=202)
+        return self._json(method, url, {"cleared": True})
+
     def _mode_answer(self, method: str, url: URL) -> AiohttpClientMockResponse | None:
         """What a failure mode makes of a request; None for a device that works."""
         if self.mode == "offline":
@@ -953,6 +991,8 @@ class SimulatedDeviceApi:
 
     def _route(self, method: str, url: URL) -> AiohttpClientMockResponse:
         path = url.path
+        if path.startswith("/api/autopid/dtc"):
+            return self._dtc(method, url)
         if path == "/api/status":
             if self.status_payload is not _UNSET:
                 return self._json(method, url, self.status_payload)

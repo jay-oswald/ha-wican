@@ -398,6 +398,35 @@ PARAMS_MAX_FIELD_LENGTH = 256
 # payload is a few KiB.
 MAX_WEBHOOK_BODY_BYTES = 2 * 1024 * 1024
 
+# Trouble codes (firmware 6, the autopid component). The device reads the
+# car's trouble codes by itself every `dtc_scan_period_min` and keeps the last
+# scan as a report; Home Assistant reads that report and can start a scan.
+# The route that clears codes is deliberately not used.
+COMPONENT_AUTOPID = "autopid"
+API_DTC_PATH = "/api/autopid/dtc"
+API_DTC_SCAN_PATH = "/api/autopid/dtc/scan"
+# The report is read at a push only, at most this often...
+DTC_REFRESH_SECONDS = 300
+# ...this soon after a push that ended a silence (the device may have
+# scanned while it was away from Home Assistant)...
+DTC_CONNECT_DELAY_SECONDS = 30
+# ...and this often while a scan runs, at most DTC_SCAN_FOLLOW_MAX times in
+# a row (a scan of a car takes seconds to a few minutes).
+DTC_SCAN_FOLLOW_SECONDS = 20
+DTC_SCAN_FOLLOW_MAX = 15
+# Bounds on what a device may claim, and the most codes the sensor lists in
+# its attributes (the state counts them all).
+DTC_MAX_ITEMS = 256
+DTC_MAX_CODES = 50
+DTC_CODE_MAX_LENGTH = 24
+DTC_KIND_MAX_LENGTH = 24
+DTC_ECU_MAX_LENGTH = 24
+DTC_DESCRIPTION_MAX_LENGTH = 200
+TROUBLE_CODES_KEY = "trouble_codes"
+SCAN_TROUBLE_CODES_KEY = "scan_trouble_codes"
+# Fired on the event bus for each code that was not in the last report.
+EVENT_DTC = f"{DOMAIN}_dtc"
+
 # Cap on distinct top-level payload keys retained by the coordinator: a
 # healthy device sends a handful (status, autopid_data, config, gps, ...);
 # a buggy firmware emitting rotating keys must not grow memory forever.

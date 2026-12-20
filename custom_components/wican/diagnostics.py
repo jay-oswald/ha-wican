@@ -122,6 +122,22 @@ def _peer_shown(peer: Any) -> Any:
     return peer if home else REDACTED
 
 
+def _trouble_code_diagnostics(config_entry: MeatPiConfigEntry) -> dict[str, Any]:
+    """The car's trouble codes: the device's last report as it came.
+
+    It holds codes, their descriptions and the time of the scan, nothing
+    secret.
+    """
+    runtime = config_entry.runtime_data
+    trouble_codes = runtime.trouble_codes
+    fetched_at = trouble_codes.fetched_at if trouble_codes is not None else None
+    return {
+        "supported": runtime.capabilities.trouble_codes,
+        "fetched_at": fetched_at.isoformat() if fetched_at is not None else None,
+        "report": trouble_codes.raw if trouble_codes is not None else None,
+    }
+
+
 def _push_reply_diagnostics(config_entry: MeatPiConfigEntry) -> dict[str, Any]:
     """Summarize the settings handed to the device in push replies.
 
@@ -210,6 +226,7 @@ async def async_get_config_entry_diagnostics(
         },
         "history_sync": await _history_sync_diagnostics(hass, config_entry),
         "push_reply": _push_reply_diagnostics(config_entry),
+        "trouble_codes": _trouble_code_diagnostics(config_entry),
         "runtime_data": {
             "webhook_id": "**REDACTED**",
             "post_interval": config_entry.runtime_data.post_interval,

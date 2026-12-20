@@ -158,7 +158,8 @@ async def test_client_sends_its_token_with_every_request(
     assert capabilities is not None
     assert capabilities.has_http_api
     assert capabilities.has_component("data_logger")
-    assert len(api.auth_seen) == 4
+    # status, settings, the trouble code question of the probe, restart, logger
+    assert len(api.auth_seen) == 5
     assert {header for _, _, header in api.auth_seen} == {_bearer(TOKEN)}
 
 

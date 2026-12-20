@@ -20,7 +20,12 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .catalog import async_refresh_device_catalog
-from .const import DOMAIN, SIGNAL_CAPABILITIES_UPDATED, SLEEP_NOW_KEY
+from .const import (
+    DOMAIN,
+    SCAN_TROUBLE_CODES_KEY,
+    SIGNAL_CAPABILITIES_UPDATED,
+    SLEEP_NOW_KEY,
+)
 from .definitions import release_definitions
 from .entity import MeatPiEntity
 from .exceptions import MeatPiApiConnectionError, MeatPiApiError
@@ -91,6 +96,13 @@ SLEEP_NOW_DESCRIPTION = ButtonEntityDescription(
     entity_category=EntityCategory.CONFIG,
 )
 
+# Trouble codes (firmware 6): ask the device to scan the car now. The scan
+# only reads; clearing codes is not offered.
+SCAN_TROUBLE_CODES_DESCRIPTION = ButtonEntityDescription(
+    key=SCAN_TROUBLE_CODES_KEY,
+    translation_key=SCAN_TROUBLE_CODES_KEY,
+)
+
 
 def _own_class_buttons(
     config_entry: MeatPiConfigEntry,
@@ -100,7 +112,8 @@ def _own_class_buttons(
     """The buttons with a class of their own this device can have and has not.
 
     Each sits behind what it needs: the data logger for the catch-up, the
-    sleep requests (firmware 6.0.0-beta.17) for Sleep now.
+    sleep requests (firmware 6.0.0-beta.17) for Sleep now, the trouble code
+    report for Scan trouble codes.
     """
     buttons: list[ButtonEntity] = []
     if (
@@ -112,6 +125,13 @@ def _own_class_buttons(
         )
     if SLEEP_NOW_DESCRIPTION.key not in added_keys and capabilities.sleep_requests:
         buttons.append(MeatPiSleepNowButton(config_entry, SLEEP_NOW_DESCRIPTION))
+    if (
+        SCAN_TROUBLE_CODES_DESCRIPTION.key not in added_keys
+        and capabilities.trouble_codes
+    ):
+        buttons.append(
+            MeatPiScanTroubleCodesButton(config_entry, SCAN_TROUBLE_CODES_DESCRIPTION),
+        )
     return buttons
 
 
@@ -276,6 +296,33 @@ class MeatPiSleepNowButton(MeatPiEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Ask the device to go to sleep."""
         await async_request_sleep(self.hass, self.config_entry)
+
+
+class MeatPiScanTroubleCodesButton(MeatPiEntity, ButtonEntity):
+    """Ask the device to scan the car's trouble codes now.
+
+    The device scans by itself every so often (its own setting); this
+    button does not wait for that. The scan only reads; its result comes
+    to the Trouble codes sensor, which is read again while the scan runs.
+    The device refuses while trouble codes are switched off on it, or
+    while another job runs on the car's bus: the message says which.
+    """
+
+    __slots__ = ()
+
+    @callback
+    def _async_handle_event(self, webhook_id: str, data: dict[str, str]) -> None:
+        """Handle webhook event (this button carries no push state)."""
+
+    async def async_press(self) -> None:
+        """Ask the device to scan."""
+        trouble_codes = self.config_entry.runtime_data.trouble_codes
+        if trouble_codes is None:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="api_not_available",
+            )
+        await trouble_codes.async_scan()
 
 
 class MeatPiButtonEntity(MeatPiEntity, ButtonEntity):

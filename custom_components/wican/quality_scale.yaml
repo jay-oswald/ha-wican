@@ -12,7 +12,10 @@ rules:
     comment: >
       Local push integration. The device POSTs data to a Home Assistant
       webhook; the coordinator only keeps a 300s fallback interval for health
-      checks and does not actively poll the device.
+      checks and does not actively poll the device. The one thing read from
+      the device, the trouble code report of firmware 6 (dtc.py), is read at
+      a push only, at most every 300 s (every 20 s for a few minutes while a
+      scan runs), so a sleeping device is never woken for it.
   brands:
     status: todo
     comment: Logo and icon PR to home-assistant/brands still required.
@@ -90,7 +93,9 @@ rules:
       keep_awake actions, the Sleep now button and the Keep awake switch do
       the same, and each refusal of the device has its own message (a wake
       time is needed, firmware is being written, the firmware has no sleep
-      requests, the admin password is asked for).
+      requests, the admin password is asked for). So does the Scan trouble
+      codes button (trouble codes switched off on the device, the car's bus
+      busy).
   config-entry-unloading:
     status: done
     comment: async_unload_entry unregisters webhook and unloads platforms.

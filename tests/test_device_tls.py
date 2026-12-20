@@ -371,6 +371,9 @@ async def test_client_with_a_certificate_speaks_https_to_it(
     assert api.tls_seen == [
         ("GET", "/api/status", "https"),
         ("GET", "/api/settings", "https"),
+        # the probe asks a device with the autopid component for its
+        # trouble code report (a 404 on this firmware)
+        ("GET", "/api/autopid/dtc", "https"),
         ("POST", "/api/restart", "https"),
     ]
     assert {header for _, _, header in api.auth_seen} == {_bearer(TOKEN)}

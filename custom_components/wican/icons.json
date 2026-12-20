@@ -21,6 +21,9 @@
           "asleep": "mdi:power-sleep"
         }
       },
+      "trouble_codes": {
+        "default": "mdi:car-wrench"
+      },
       "last_seen": {
         "default": "mdi:clock-outline"
       }
@@ -42,6 +45,9 @@
       },
       "sleep_now": {
         "default": "mdi:power-sleep"
+      },
+      "scan_trouble_codes": {
+        "default": "mdi:magnify-scan"
       }
     },
     "switch": {
