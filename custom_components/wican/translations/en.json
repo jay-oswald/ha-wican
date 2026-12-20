@@ -163,6 +163,32 @@
           }
         }
       },
+      "trouble_codes": {
+        "name": "Trouble codes",
+        "state_attributes": {
+          "codes": {
+            "name": "Codes"
+          },
+          "mil": {
+            "name": "Check engine light"
+          },
+          "last_scan": {
+            "name": "Last scan"
+          },
+          "ecus": {
+            "name": "Control units answering"
+          },
+          "scanning": {
+            "name": "Scanning"
+          },
+          "enabled": {
+            "name": "Trouble codes enabled on the device"
+          },
+          "last_error": {
+            "name": "Why the last scan found nothing"
+          }
+        }
+      },
       "last_seen": {
         "name": "Last seen"
       }
@@ -204,6 +230,9 @@
       },
       "sleep_now": {
         "name": "Sleep now"
+      },
+      "scan_trouble_codes": {
+        "name": "Scan trouble codes"
       }
     },
     "switch": {
@@ -311,6 +340,15 @@
     },
     "sleep_already_asleep": {
       "message": "The device did not take the request: it is going to sleep already, or has not finished starting."
+    },
+    "dtc_scan_disabled": {
+      "message": "The device does not read trouble codes: switch them on in its settings (AutoPID, trouble codes) first."
+    },
+    "dtc_scan_busy": {
+      "message": "The device is busy on the car's bus (a scan or another job runs). Try again in a minute."
+    },
+    "dtc_not_supported": {
+      "message": "The firmware of this device cannot scan trouble codes."
     }
   },
   "services": {

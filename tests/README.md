@@ -65,6 +65,19 @@ Key building blocks:
   and across a restart of Home Assistant. The simulator sends such a push
   whole (`MeatPiDeviceSimulator.alert_status`) or in `changed` mode
   (`alert_change`).
+- `test_trouble_codes.py`: the car's trouble codes (firmware 6,
+  `/api/autopid/dtc`). The device's answer read defensively (fields
+  missing, `valid: false` is not "no codes", descriptions from the code
+  databases on the device), the probe asking only a device with the autopid
+  component, the Trouble codes sensor (count, the codes capped at 50,
+  unavailable while the device is away, kept across a reload), the report
+  read at a push only (never a sleeping device, not more than every five
+  minutes, soon after a silence, followed while a scan runs, a device that
+  does not answer not asked at every push), the Scan trouble codes button
+  and the device's refusals (403, 409), the `wican_dtc` event once per new
+  code, none for the codes there were, and clearing never asked for. The
+  simulator serves the routes (`SimulatedDeviceApi.dtc_supported`,
+  `dtc_answer`, `dtc_scans`, `dtc_scan_refusal`, `dtc_fault`).
 - `test_push_reply.py`: settings in the push reply. The revision, when a
   body is sent, the five-minute repeat, a pinned device, the revision in a
   registration, quiet registrations after a push, diagnostics.

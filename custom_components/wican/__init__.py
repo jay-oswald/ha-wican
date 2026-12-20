@@ -128,6 +128,7 @@ from .device_tls import (
     entry_fingerprint,
     format_fingerprint,
 )
+from .dtc import TroubleCodes
 from .exceptions import (
     MeatPiApiAuthError,
     MeatPiApiCertificateError,
@@ -1356,6 +1357,8 @@ async def async_setup_entry(  # noqa: C901, PLR0915
     # The keep-awake lease Home Assistant may hold on this device (wanted
     # through the Keep awake switch or the keep_awake action).
     entry.runtime_data.keep_awake = KeepAwake(hass, entry)
+    # The car's trouble codes as the device reports them (dtc.py).
+    entry.runtime_data.trouble_codes = TroubleCodes(hass, entry)
     # The record of the history catch-up (history_log.py): what an earlier
     # run of Home Assistant kept is read before anything can ask for a run.
     entry.runtime_data.history_log = HistoryLog(hass, entry)
@@ -1473,6 +1476,10 @@ async def async_setup_entry(  # noqa: C901, PLR0915
         # hold (it restarted, or the request found it asleep) is set now.
         _keep_awake_on_push(entry)
 
+        # The device shows itself awake: its trouble code report is read
+        # when that is due, soon when this push ended a silence.
+        _trouble_codes_on_push(entry, came_back=resumed_after_gap)
+
         # A device that pushes is clearly awake. If the capability probe has
         # never reached it (device was asleep/unreachable at setup), retry
         # now, rate-limited, so it still gains its control entities. Not at
@@ -1566,6 +1573,8 @@ async def async_unload_entry(
     if unload_ok:
         if entry.runtime_data.keep_awake is not None:
             entry.runtime_data.keep_awake.async_shutdown()
+        if entry.runtime_data.trouble_codes is not None:
+            entry.runtime_data.trouble_codes.async_shutdown()
         _cancel_history_followup(entry.runtime_data)
         if entry.runtime_data.history_log is not None:
             await entry.runtime_data.history_log.async_flush()
@@ -2952,6 +2961,13 @@ def _keep_awake_on_push(entry: MeatPiConfigEntry) -> None:
     keep_awake = entry.runtime_data.keep_awake
     if keep_awake is not None:
         keep_awake.async_on_push()
+
+
+def _trouble_codes_on_push(entry: MeatPiConfigEntry, *, came_back: bool) -> None:
+    """The device pushed: its trouble code report is read when that is due."""
+    trouble_codes = entry.runtime_data.trouble_codes
+    if trouble_codes is not None:
+        trouble_codes.async_on_push(came_back=came_back)
 
 
 def _async_setup_sleep_services(hass: HomeAssistant) -> None:

@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from .api import MeatPiApiClient
     from .coordinator import MeatPiDataUpdateCoordinator
     from .devices import MeatPiDeviceProfile
+    from .dtc import TroubleCodes
     from .github_releases import GitHubReleasesCoordinator
     from .history import HistorySyncResult
     from .history_log import HistoryLog
@@ -118,3 +119,6 @@ class MeatPiRuntimeData:
     # wanted through the Keep awake switch or the keep_awake action, set on
     # the device and renewed while it is wanted.
     keep_awake: KeepAwake | None = None
+    # The car's trouble codes as the device last reported them (dtc.py):
+    # read at a push while the device is awake, never on a timer of their own.
+    trouble_codes: TroubleCodes | None = None

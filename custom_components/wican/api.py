@@ -26,6 +26,8 @@ from yarl import URL
 
 from .const import (
     API_AUTH_TOKEN_PATH,
+    API_DTC_PATH,
+    API_DTC_SCAN_PATH,
     API_LEVEL_LEGACY,
     API_LEVEL_V6,
     API_PROBE_TIMEOUT,
@@ -52,6 +54,7 @@ from .const import (
     MAX_API_COMPONENTS,
     MAX_API_ERROR_BODY_CHARS,
     MAX_API_RESPONSE_BYTES,
+    COMPONENT_AUTOPID,
     COMPONENT_SLEEP_MANAGER,
     SLEEP_REQUEST_BY,
     SLEEP_REQUESTS_PROBE_KEY,
@@ -119,6 +122,9 @@ class DeviceCapabilities:
     # The firmware takes sleep requests (keep awake, sleep now, a wake
     # time: 6.0.0-beta.17). Read from GET /api/sleep, not from a version.
     sleep_requests: bool = False
+    # The firmware keeps a report of the car's trouble codes and scans on
+    # request (GET /api/autopid/dtc). Read from that route, not a version.
+    trouble_codes: bool = False
 
     @property
     def has_http_api(self) -> bool:
@@ -403,8 +409,9 @@ class MeatPiApiClient:
         """The capabilities of a V6 device with these components.
 
         Asks one more thing of a device that has a sleep manager: whether
-        its firmware takes sleep requests. None when the device was lost
-        over that request (the caller keeps what it knew).
+        its firmware takes sleep requests; and of one that has the autopid
+        component: whether it keeps a trouble code report. None when the
+        device was lost over such a request (the caller keeps what it knew).
         """
         sleep_requests = False
         if COMPONENT_SLEEP_MANAGER in components:
@@ -413,18 +420,54 @@ class MeatPiApiClient:
                 return None
             sleep_requests = answered
 
+        trouble_codes = False
+        if COMPONENT_AUTOPID in components:
+            answered = await self._async_probe_trouble_codes()
+            if answered is None:
+                return None
+            trouble_codes = answered
+
         capabilities = DeviceCapabilities(
             api_level=API_LEVEL_V6,
             components=components,
             sleep_requests=sleep_requests,
+            trouble_codes=trouble_codes,
         )
         _LOGGER.debug(
-            "Capability probe of %s: V6 API with %d components%s",
+            "Capability probe of %s: V6 API with %d components%s%s",
             self._base,
             len(components),
             ", takes sleep requests" if sleep_requests else "",
+            ", reads trouble codes" if trouble_codes else "",
         )
         return capabilities
+
+    async def _async_probe_trouble_codes(self) -> bool | None:
+        """Ask whether the firmware keeps a trouble code report (GET /api/autopid/dtc).
+
+        True or False for a device that answered, None when it was lost
+        between two probe requests. A 401 is raised, as everywhere in the
+        probe. A firmware without the route answers 404.
+        """
+        try:
+            answer = await self._request(
+                "GET", API_DTC_PATH, request_timeout=API_PROBE_TIMEOUT,
+            )
+        except MeatPiApiConnectionError as err:
+            _LOGGER.debug(
+                "Capability probe of %s: device lost mid-probe (%s)",
+                self._base,
+                err,
+            )
+            return None
+        except MeatPiApiAuthError:
+            raise
+        except MeatPiApiError as err:
+            _LOGGER.debug(
+                "Capability probe of %s: no trouble codes (%s)", self._base, err,
+            )
+            return False
+        return isinstance(answer, dict) and isinstance(answer.get("report"), dict)
 
     async def _async_probe_sleep_requests(self) -> bool | None:
         """Ask whether the firmware takes sleep requests (GET /api/sleep).
@@ -595,6 +638,29 @@ class MeatPiApiClient:
             API_SLEEP_NOW_PATH,
             request_timeout=API_PROBE_TIMEOUT,
             json_body=body,
+        )
+
+    async def async_get_dtc(self) -> Any:
+        """The device's trouble code report (GET /api/autopid/dtc), as decoded.
+
+        dtc.parse_dtc_answer reads it; anything but a JSON object is no
+        report. Raises as every request does.
+        """
+        return await self._request(
+            "GET", API_DTC_PATH, request_timeout=API_PROBE_TIMEOUT,
+        )
+
+    async def async_start_dtc_scan(self) -> None:
+        """Start a scan of the car's trouble codes (POST /api/autopid/dtc/scan).
+
+        The scan only reads (OBD modes 03, 07 and 0A) and runs on the device
+        after the answer (202); ``scanning`` in the report shows it. Raises
+        MeatPiApiError with the status for a refusal: 403 while trouble
+        codes are switched off on the device, 409 while another job runs on
+        the car's bus. Clearing the codes is deliberately not offered.
+        """
+        await self._request_text(
+            "POST", API_DTC_SCAN_PATH, request_timeout=API_PROBE_TIMEOUT,
         )
 
     async def async_sync_time(self) -> None:

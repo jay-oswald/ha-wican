@@ -67,6 +67,8 @@ WiCAN adapter with the following entities:
 | `binary_sensor` | Battery protection | On once the device's battery protection has acted (the battery under 11.9 V for 5 minutes: the device goes to sleep whatever its settings say), until the battery is back at the wake-up voltage. The `voltage` attribute is the reading of the last time. Firmware 6.0.0-beta.18 or later. |
 | `sensor` | Battery protection last acted | When the battery protection last acted (diagnostic). Firmware 6.0.0-beta.18 or later. |
 | `sensor` | Battery low last warned | When the device last gave its low-battery warning (diagnostic), with the reading at it as the `voltage` attribute. It also shows a warning that was over before Home Assistant heard of it. Firmware 6.0.0-beta.18 or later. |
+| `sensor` | Trouble codes | The number of the car's diagnostic trouble codes the device's last scan found; the codes, with descriptions, in the attributes. Firmware 6 with trouble codes, see [Trouble codes](#trouble-codes). |
+| `button` | Scan trouble codes | Asks the device to scan the car's trouble codes now. Firmware 6 with trouble codes. |
 | `button` | Refresh integration definitions | On every device: downloads the latest PID parameter definitions and device catalog from GitHub, then reloads the integration to apply them. Use it when a newly added parameter should show up immediately. It refreshes downloaded definition data only — it does not communicate with the device. |
 
 Dynamic PID sensors are named from the raw OBD-II keys provided by the device,
@@ -105,10 +107,10 @@ on **Keep the last values while the device is offline** for that device (see
 
 | While the device is away | Option off (default) | Option on |
 |---|---|---|
-| Battery Voltage, the other status sensors, PID sensors | Unavailable | Last received value |
+| Battery Voltage, the other status sensors, PID sensors, Trouble codes | Unavailable | Last received value |
 | Location | Unavailable | Last known location |
 | ECU Online, Bluetooth Enabled | Unavailable | Unavailable |
-| Restart, Sync time | Unavailable | Unavailable |
+| Restart, Sync time, Scan trouble codes | Unavailable | Unavailable |
 | Connected | Off | Off |
 | Last seen | Time of the last push | Time of the last push |
 | Battery low, Battery low last warned, Battery protection, Battery protection last acted | As the device last reported | As the device last reported |
@@ -677,6 +679,82 @@ automation:
         data:
           title: "Vehicle battery low"
           message: "The WiCAN's low-battery warning is on."
+```
+
+## Trouble codes
+
+With firmware 6 the device reads the car's diagnostic trouble codes by
+itself (OBD modes 03, 07 and 0A: stored, pending and permanent codes; J1939
+on a truck) when **trouble codes** are switched on in its settings, every
+so often as its scan period says (60 minutes unless changed). Home
+Assistant shows the result of the last scan. The two entities appear by
+themselves on a device whose firmware has the report, and not on older
+firmware.
+
+**Trouble codes** (sensor): the number of distinct codes. A code that is
+both stored and permanent, or that two control units report, counts once.
+It is unknown until the device has finished a scan since it started: that
+is not the same as no codes. Attributes:
+
+| Attribute | What it holds |
+|---|---|
+| `codes` | Each code with `code` (e.g. `P0420`), `kind` (`stored`, `pending`, `permanent`), `ecu` (the control unit, or `SA <n>` on J1939) and `description`. At most 50 codes are listed; the state counts them all. |
+| `mil` | Whether the check engine light is on. |
+| `last_scan` | When the device made that scan. |
+| `ecus` | How many control units answered. |
+| `scanning` | A scan runs at this moment. |
+| `enabled` | Trouble codes are switched on on the device. |
+| `last_error` | Why the device's last scan found no car, in its own words ("no ECU response (ignition on?)" with the ignition off); empty after a scan that worked. |
+
+The `description` comes from the code databases uploaded to the device (its
+own page, AutoPID). Without a database, or for a code it does not list,
+the description is empty: Home Assistant has no code list of its own.
+
+Home Assistant reads the device's report only while the device sends data,
+never on a timer that could find it asleep: a sleeping device is not woken
+for it. It reads it at most every 5 minutes, about 30 seconds after the
+device comes back from being away, and every 20 seconds while a scan runs
+(for at most 5 minutes). A device that does not answer (on LTE without a
+VPN) is asked again after 5 minutes, not at every push. The sensor is
+unavailable while the device is away, like the other readings (or keeps its
+value with **Keep the last values while the device is offline**).
+
+**Scan trouble codes** (button): the device scans now instead of at its next
+scan time; the sensor shows the result when the scan is done. A scan only
+reads. The device refuses while trouble codes are switched off in its
+settings, or while it is busy on the car's bus; the error says which.
+
+Clearing codes is deliberately not offered: it turns the check engine light
+off and wipes what a mechanic needs (freeze frame, readiness monitors). Use
+the device's own page or a scan tool for that.
+
+**A new code** fires the event `wican_dtc`, once for each code that was not
+in the last report: one that appears, or that comes back after it was gone.
+The codes the sensor already showed (before a restart of Home Assistant as
+well) are not announced again; on a new installation the first report is
+taken as it is, without events. The event data:
+
+| Field | Value |
+|---|---|
+| `device_id` | The WiCAN device in Home Assistant. |
+| `code` | For example `P0420`. |
+| `kind` | `stored`, `pending` or `permanent` (a pending code that becomes stored is announced again, as stored). |
+| `ecu` | The control unit, or `null`. |
+| `description` | From the device's code databases, or `null`. |
+
+```yaml
+automation:
+  - alias: "The car reports a new trouble code"
+    triggers:
+      - trigger: event
+        event_type: wican_dtc
+    actions:
+      - action: notify.mobile_app_your_phone
+        data:
+          title: "Trouble code {{ trigger.event.data.code }}"
+          message: >-
+            {{ trigger.event.data.description or 'No description on the device' }}
+            ({{ trigger.event.data.kind }})
 ```
 
 ## Use cases
