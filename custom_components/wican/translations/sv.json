@@ -1,0 +1,364 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Konfigurera en MeatPi-enhet",
+        "description": "Home Assistant upptäcker vanligtvis MeatPi-enheter (WiCAN och kommande produkter) automatiskt. Använd manuell konfiguration bara om enheten inte upptäcktes automatiskt.\n\nAnge enhetens värdnamn eller IP-adress.",
+        "data": {
+          "mdns": "Värdnamn eller IP-adress",
+          "host": "Alternativ IP-adress (valfritt)"
+        },
+        "data_description": {
+          "mdns": "Det mDNS-värdnamn (t.ex. wican_xxxx.local) eller den IP-adress som Home Assistant använder för att nå enheten.",
+          "host": "En alternativ IP-adress som Home Assistant kan prova om det inte går att slå upp värdnamnet."
+        }
+      },
+      "reconfigure": {
+        "title": "Konfigurera om MeatPi-enheten",
+        "description": "Uppdatera adressen som Home Assistant använder för att nå enheten.",
+        "data": {
+          "mdns": "Värdnamn eller IP-adress",
+          "host": "Alternativ IP-adress (valfritt)"
+        },
+        "data_description": {
+          "mdns": "Det mDNS-värdnamn (t.ex. wican_xxxx.local) eller den IP-adress som Home Assistant använder för att nå enheten.",
+          "host": "En alternativ IP-adress som Home Assistant kan prova om det inte går att slå upp värdnamnet."
+        }
+      },
+      "zeroconf_confirm": {
+        "title": "MeatPi-enhet upptäckt",
+        "description": "Vill du lägga till MeatPi-enheten **{name}** på `{url}` i Home Assistant?"
+      },
+      "auth": {
+        "title": "Enhetens lösenord",
+        "description": "MeatPi-enheten **{name}** kräver ett administratörslösenord och avvisar alla förfrågningar utan lösenord.\n\nAnge samma administratörslösenord som du använder i enhetens webbgränssnitt.",
+        "data": {
+          "password": "Enhetens administratörslösenord"
+        },
+        "data_description": {
+          "password": "Home Assistant skickar lösenordet till enheten en gång för att få en åtkomstnyckel (apptoken). Home Assistant sparar nyckeln och använder den i fortsättningen. Själva lösenordet sparas inte."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Enhetens lösenord",
+        "description": "MeatPi-enheten **{name}** kräver administratörslösenordet igen. Lösenordsskyddet kan ha aktiverats, lösenordet kan ha ändrats eller så kan enheten ha återkallat Home Assistants åtkomstnyckel. Home Assistant tar fortfarande emot data från enheten. Tills du anger lösenordet fungerar varken styrknappar, hämtning av historik, uppdatering av fast programvara eller registrering av webhookar.\n\nAnge samma administratörslösenord som du använder i enhetens webbgränssnitt.",
+        "data": {
+          "password": "Enhetens administratörslösenord"
+        },
+        "data_description": {
+          "password": "Home Assistant skickar lösenordet till enheten en gång för att få en åtkomstnyckel (apptoken). Home Assistant sparar nyckeln och använder den i fortsättningen. Själva lösenordet sparas inte."
+        }
+      },
+      "certificate": {
+        "title": "Enhetens certifikat har ändrats",
+        "description": "MeatPi-enheten **{name}** visar ett annat certifikat än det som Home Assistant har sparat.\n\nSparat fingeravtryck: `{kept}`\n\nAktuellt fingeravtryck: `{shown}`\n\nEn fabriksåterställning skapar ett nytt certifikat. Ett ändrat certifikat kan också betyda att någon avlyssnar trafiken mellan Home Assistant och enheten. Öppna enhetens webbgränssnitt via ett nätverk som du litar på, till exempel enhetens egen Wi-Fi-åtkomstpunkt. Jämför det aktuella fingeravtrycket ovan med det som visas under *All Settings > Web server > Certificate fingerprint*.\n\nBekräfta bara om fingeravtrycken är identiska. Home Assistant sparar då det nya certifikatet och godtar bara det. Fram till dess skickar Home Assistant inget till enheten men tar fortfarande emot data från den."
+      },
+      "certificate_off": {
+        "title": "Krypterad anslutning har stängts av",
+        "description": "MeatPi-enheten **{name}** uppger att den krypterade anslutningen (HTTPS) har stängts av. Därför visar enheten inte längre det certifikat som Home Assistant har sparat.\n\nSparat fingeravtryck: `{kept}`\n\nBekräfta om du vill att Home Assistant ska kommunicera med enheten i klartext igen. Då skickas även enhetens åtkomstnyckel okrypterad över nätverket.\n\nOm du vill behålla krypteringen stänger du dialogrutan och aktiverar *HTTPS* igen i enhetens webbgränssnitt under *All Settings > Web server*. Tills du har gjort ett av dessa val skickar Home Assistant inget till enheten men tar fortfarande emot data från den."
+      }
+    },
+    "abort": {
+      "already_configured": "[%key:common::config_flow::abort::already_configured_device%]",
+      "reconfigure_successful": "[%key:common::config_flow::abort::reconfigure_successful%]",
+      "no_host": "Den upptäckta enheten angav ingen användbar nätverksadress.",
+      "not_wican": "Den upptäckta tjänsten tillhör inte en MeatPi-enhet.",
+      "no_url_available": "Home Assistant saknar en adress som enheten kan skicka data till. Kontrollera att Home Assistant är anslutet till nätverket eller ange en lokal webbadress under Inställningar > System > Nätverk. Försök sedan igen.",
+      "reauth_successful": "Home Assistant har nu en åtkomstnyckel för enheten. Enhetens lösenord har inte sparats.",
+      "certificate_accepted": "Home Assistant har sparat enhetens nya certifikat och godtar nu bara det. Om enheten har återställts till fabriksinställningarna kan du behöva ange administratörslösenordet i nästa steg.",
+      "certificate_dropped": "Home Assistant kommunicerar återigen med enheten i klartext. När du aktiverar HTTPS på enheten igen sparar Home Assistant certifikatet vid nästa kontakt.",
+      "certificate_unchanged": "Enheten visar återigen det certifikat som Home Assistant har sparat. Inga ändringar gjordes.",
+      "certificate_no_answer": "Enheten svarade inte, så det gick inte att jämföra certifikaten. Enheten kan vara i viloläge eller utom räckhåll. Home Assistant frågar igen när enheten är tillgänglig."
+    },
+    "create_entry": {
+      "default": "För att enheten ska kunna skicka händelser till Home Assistant behöver du konfigurera en webhook.\n\nÖppna enhetens webbgränssnitt och gå till *Settings → Services → Automation → Webhooks*.\n\nAktivera *Webhooks* och ange följande adress i URL-fältet:\n\n`{webhook_url}`\n\nHome Assistant registrerar också webhooken automatiskt när enheten går att nå. Läs mer i [dokumentationen]({docs_url})."
+    },
+    "error": {
+      "device_mismatch": "Enhets-ID:t stämmer inte. Förväntat ID: {expected}. Mottaget ID: {actual}. Enheten kan ha bytts ut eller så pekar konfigurationen på en annan enhet. Ta bort integrationen och konfigurera den på nytt.",
+      "unknown": "Ett okänt fel inträffade",
+      "invalid_auth": "Enheten godkände inte lösenordet.",
+      "cannot_connect": "Enheten svarade inte. Den kan vara i viloläge eller utom räckhåll. Försök igen när enheten är vaken.",
+      "firmware_too_old": "Den här versionen av enhetens fasta programvara kan inte ge Home Assistant en egen åtkomstnyckel. Uppdatera till version 6.0.0-beta.16 eller senare via enhetens webbgränssnitt eller inaktivera enhetens administratörslösenord.",
+      "tokens_full": "Enheten har redan åtta åtkomstnycklar för appar. Återkalla en av dem på enheten eller byt administratörslösenord för att återkalla alla. Försök sedan igen.",
+      "certificate_changed": "Enheten visade ett annat certifikat än nyss. Därför skickades inte lösenordet. Stäng dialogrutan och lägg till enheten igen."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "post_interval": "Sändningsintervall (sekunder)",
+          "history_sync": "Hämta saknad historik från enhetens logg (Store and forward)",
+          "history_prefer_live": "Behåll realtidsstatistiken för timmar som enheten också har loggat",
+          "history_states": "Visa även den loggade körningen på sidan Historik",
+          "history_states_step": "Minsta intervall mellan historikpunkter per sensor i sekunder (0 = varje ändring)",
+          "keep_last_values": "Behåll de senaste värdena när enheten är frånkopplad",
+          "release_definitions": "Använd bara definitionerna som ingår i den här versionen"
+        },
+        "data_description": {
+          "post_interval": "Hur ofta enheten skickar data till Home Assistant.",
+          "history_sync": "När enheten återansluter importerar Home Assistant de timmar som enheten har loggat på SD-kortet till varje sensors långtidsstatistik. Statistiken har en timmes upplösning. Funktionen kräver att Store and forward är aktiverat på enheten under Automate > Home Assistant.",
+          "history_prefer_live": "Av: Loggade data ersätter realtidsstatistiken för motsvarande timmar så att även körningens sista timme blir komplett. På: Home Assistant behåller alltid befintlig statistik för timmar som redan finns registrerade.",
+          "history_states": "På: Home Assistant sparar även de värden som enheten loggade när den var frånkopplad som tillstånd med ursprungliga tidsstämplar. Då syns körningen på sidan Historik och i varje sensors diagram. En punkt läggs till när värdet ändras, med det minsta intervall du anger nedan. Home Assistant saknar officiellt stöd för detta. Funktionen stängs därför av automatiskt i versioner som den inte har testats med. Statistiken importeras ändå. Av: Bara statistik importeras.",
+          "history_states_step": "Gäller alternativet ovan. En ny punkt visas i sensorns historik när det loggade värdet har ändrats och minst så här många sekunder har gått sedan förra punkten. Välj 0 för att visa varje loggad ändring. Ett kortare intervall gör korta toppar synliga men kräver mer lagringsutrymme och ger längre laddningstider. Varje punkt tar cirka 110 byte tills den rensas bort, som standard efter 10 dagar. Om värdet ändras varje sekund ger 0 sekunder 3 600 punkter per timme och 10 sekunder 360 punkter. En enhet som läser av flera värden flera gånger i sekunden kan nå 100 000 punkter per timme vid 0 sekunder. Ett längre intervall sparar utrymme men kan dölja toppar mellan punkterna. Timstatistiken omfattar alltid alla loggade värden. Vid varje import sparas högst 50 000 punkter. Om det behövs ökas intervallet automatiskt och detta anges i loggen. Ändringar gäller körningar som importeras framöver.",
+          "keep_last_values": "Av: Sensorerna och positionen visas som otillgängliga när enheten slutar skicka data, till exempel i viloläge eller utanför Wi-Fi-nätets räckvidd. På: De senast mottagna värdena visas även då. Sensorerna Ansluten och Senast sedd visar hur aktuella värdena är. Om bilen kör utom räckhåll visas den senast rapporterade hastigheten och det senaste motorvarvtalet tills bilen är tillbaka. Sensorerna Styrenhet (ECU) online och Bluetooth aktiverat samt enhetens knappar följer alltid enhetens aktuella status.",
+          "release_definitions": "Av: Vid varje initiering hämtar integrationen PID-definitionerna (måttenhet, klass och ikon för varje sensor) och enhetskatalogen från GitHub. De hämtade filerna har företräde framför de medföljande. Då blir nya parametrar tillgängliga utan att du behöver uppdatera integrationen. På: Bara de medföljande filerna används. Då kan en sensors måttenhet eller klass bara ändras när du uppdaterar integrationen. Om en sensor som saknat måttenhet får en sådan pausas långtidsstatistiken tills du åtgärdar problemet under Utvecklarverktyg > Statistik. Inställningen gäller alla WiCAN-enheter. Det räcker att aktivera den på en enhet för att alla ska använda de medföljande definitionerna. Knappen Uppdatera integrationens definitioner har då ingen effekt."
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "wifi_mode": {
+        "name": "Wi-Fi-läge"
+      },
+      "batt_voltage": {
+        "name": "Batterispänning"
+      },
+      "vpn_status": {
+        "name": "VPN-status"
+      },
+      "uptime": {
+        "name": "Drifttid"
+      },
+      "sleep_state": {
+        "name": "Vilostatus",
+        "state": {
+          "awake": "Vaken",
+          "countdown": "Går snart in i viloläge",
+          "asleep": "I viloläge"
+        },
+        "state_attributes": {
+          "cause": {
+            "name": "Orsak",
+            "state": {
+              "none": "Ingen",
+              "delay": "Batterispänningen är under gränsen för viloläge",
+              "critical": "Kritiskt låg batterispänning",
+              "request": "Viloläge begärt",
+              "guard": "Omstarter vid låg batterispänning",
+              "test": "Test"
+            }
+          },
+          "sleeps_at": {
+            "name": "Går in i viloläge"
+          },
+          "wakes_at": {
+            "name": "Vaknar"
+          },
+          "kept_awake_until": {
+            "name": "Hålls vaken till"
+          }
+        }
+      },
+      "battery_protect_time": {
+        "name": "Batteriskyddet aktiverades senast"
+      },
+      "battery_low_time": {
+        "name": "Senaste varning för låg batterispänning",
+        "state_attributes": {
+          "voltage": {
+            "name": "Spänning vid varningen"
+          }
+        }
+      },
+      "last_seen": {
+        "name": "Senast sedd"
+      }
+    },
+    "binary_sensor": {
+      "ble_status": {
+        "name": "Bluetooth aktiverat"
+      },
+      "ecu_status": {
+        "name": "Styrenhet (ECU) online"
+      },
+      "connected": {
+        "name": "Ansluten"
+      },
+      "battery_low": {
+        "name": "Låg batterispänning"
+      },
+      "battery_protect": {
+        "name": "Batteriskydd",
+        "state_attributes": {
+          "voltage": {
+            "name": "Spänning när batteriskyddet senast aktiverades"
+          }
+        }
+      }
+    },
+    "button": {
+      "restart": {
+        "name": "Starta om"
+      },
+      "sync_time": {
+        "name": "Synkronisera tiden"
+      },
+      "refresh_definitions": {
+        "name": "Uppdatera integrationens definitioner"
+      },
+      "catch_up_history": {
+        "name": "Hämta saknad historik"
+      },
+      "sleep_now": {
+        "name": "Gå till viloläge nu"
+      }
+    },
+    "switch": {
+      "keep_awake": {
+        "name": "Håll vaken",
+        "state_attributes": {
+          "until": {
+            "name": "Till"
+          },
+          "polling": {
+            "name": "Läser av bilen"
+          }
+        }
+      }
+    },
+    "device_tracker": {
+      "location": {
+        "name": "Position"
+      }
+    },
+    "update": {
+      "firmware": {
+        "name": "Fast programvara"
+      }
+    }
+  },
+  "issues": {
+    "firmware_update_required": {
+      "title": "Den fasta programvaran för {device} behöver uppdateras",
+      "description": "Enheten ”{device}” har version {installed} av den fasta programvaran. Integrationen kräver minst version {minimum}.\n\nTelemetrin fungerar fortfarande, men stödet för äldre versioner underhålls inte längre och vissa funktioner kommer inte att fungera korrekt.\n\nUppdatera den fasta programvaran via uppdateringsentiteten Fast programvara på enhetssidan eller via enhetens webbgränssnitt. Problemet försvinner automatiskt när enheten rapporterar en version som stöds."
+    },
+    "webhook_registration_failed": {
+      "title": "Det går inte att nå MeatPi-enheten",
+      "description": "Home Assistant kunde inte nå enheten ”{device}” för att registrera dess webhook. Följande adresser provades: {endpoints}. Enheten skickar heller inga data.\n\nKontrollera följande:\n\n1. Är enheten påslagen och ansluten till nätverket?\n2. Kan Home Assistant nå enheten på adressen ovan?\n3. Tillåter enhetens brandvägg anslutningar på port 80?\n\nOm enheten är i viloläge behöver du inte göra något. Problemet försvinner automatiskt när enheten skickar data igen eller registreringen lyckas."
+    },
+    "webhook_registration_refused": {
+      "title": "{device} avvisade inställningarna för webhooken",
+      "description": "Enheten ”{device}” svarade med ett fel (HTTP {status} från {address}) när Home Assistant försökte registrera dess webhook. Det kan hindra enheten från att skicka data till Home Assistant.\n\nKontrollera följande:\n\n1. Tillhör adressen fortfarande enheten? När enheten är frånkopplad kan nätverket tilldela adressen till en annan enhet.\n2. Har enheten en version av den fasta programvaran som integrationen stöder?\n\nDu hittar enhetens svar i Home Assistants logg. Problemet försvinner automatiskt när registreringen lyckas eller enheten skickar data igen."
+    },
+    "https_only_server": {
+      "title": "{device} kan inte skicka data till Home Assistant via HTTPS",
+      "description": "SSL är aktiverat på Home Assistants egen webbserver (`ssl_certificate` under `http:` i configuration.yaml). Den svarar därför bara via HTTPS. Enheten ”{device}” saknar stöd för HTTPS och kan bara skicka data till en HTTP-adress. Därför når inga data fram till Home Assistant och enhetens entiteter förblir otillgängliga.\n\nOm du vill använda enheten kan du låta en omvänd proxy (t.ex. tillägget NGINX Home Assistant SSL proxy) hantera HTTPS och låta Home Assistants egen webbserver använda HTTP. WiCAN PRO påverkas inte eftersom den kan skicka data via HTTPS.\n\nProblemet försvinner automatiskt när Home Assistant har en HTTP-adress igen."
+    }
+  },
+  "exceptions": {
+    "api_not_available": {
+      "message": "Enhetens API för styrning är inte tillgängligt. Enheten kan vara frånkopplad eller ha en version av den fasta programvaran som saknar stöd för HTTP-API:et."
+    },
+    "api_command_failed": {
+      "message": "Det gick inte att skicka kommandot till enheten: {error}"
+    },
+    "definitions_follow_release": {
+      "message": "Alternativet ”Använd bara definitionerna som ingår i den här versionen” är aktiverat. Därför finns det inga definitioner att uppdatera."
+    },
+    "definitions_refresh_failed": {
+      "message": "Det gick inte att hämta uppdaterade definitioner från GitHub. Kontrollera internetanslutningen och försök igen."
+    },
+    "device_mismatch": {
+      "message": "Enhets-ID:t stämmer inte. Förväntat ID: {expected}. Mottaget ID: {actual}. Enheten kan ha bytts ut eller så pekar konfigurationen på en annan enhet."
+    },
+    "no_firmware_version": {
+      "message": "Det finns ingen version av den fasta programvaran att installera."
+    },
+    "firmware_download_failed": {
+      "message": "Det gick inte att hämta den fasta programvaran från GitHub: {error}"
+    },
+    "firmware_upload_failed": {
+      "message": "Det gick inte att överföra den fasta programvaran till enheten: {error}"
+    },
+    "version_not_found": {
+      "message": "Version {version} av den fasta programvaran finns inte bland utgåvorna på GitHub."
+    },
+    "device_unreachable": {
+      "message": "Det går inte att nå enheten på {host} för att uppdatera den fasta programvaran."
+    },
+    "update_in_progress": {
+      "message": "En uppdatering av den fasta programvaran pågår redan."
+    },
+    "device_not_found": {
+      "message": "Enheten finns inte bland de MeatPi-enheter som Home Assistant har läst in."
+    },
+    "gpx_not_supported": {
+      "message": "Enhetens fasta programvara saknar en API-sökväg för GPS-spår. Versionen från november 2026 krävs."
+    },
+    "gpx_log_format": {
+      "message": "Enhetens parameterlogg är varken i JSON Lines- eller CSV-format. Aktivera Store and forward på enheten under Automate > Home Assistant."
+    },
+    "gpx_no_points": {
+      "message": "Inga GPS-positioner registrerades under den valda perioden ({hours} h). Funktionen Store and forward på enheten loggar GPS-parametrarna."
+    },
+    "device_auth_required": {
+      "message": "Enheten kräver ett administratörslösenord. Gå till Inställningar > Enheter och tjänster och ange lösenordet där MeatPi-integrationen ber dig att autentisera dig igen."
+    },
+    "device_certificate_changed": {
+      "message": "Enhetens certifikat stämmer inte överens med det som Home Assistant har sparat. Därför skickades inget till enheten. Gå till Inställningar > Enheter och tjänster och bekräfta enheten där MeatPi-integrationen ber dig att autentisera dig igen."
+    },
+    "sleep_not_supported": {
+      "message": "För att Home Assistant ska kunna hålla enheten vaken eller försätta den i viloläge krävs version {minimum} eller senare av enhetens fasta programvara."
+    },
+    "sleep_needs_wake_time": {
+      "message": "Enheten gick inte in i viloläge. Batterispänningen är redan vid eller över gränsen för väckning eftersom motorn är igång eller en laddare är ansluten. Därför skulle enheten inte vakna igen. Använd åtgärden ”Försätt i viloläge” och ange hur länge enheten ska vila."
+    },
+    "sleep_firmware_busy": {
+      "message": "Enheten gick inte in i viloläge eftersom fast programvara håller på att installeras på enheten, OBD-kretsen eller en styrenhet (ECU). Försök igen när installationen är klar."
+    },
+    "sleep_already_asleep": {
+      "message": "Enheten avvisade begäran. Den är redan på väg in i viloläge eller har inte startat klart."
+    }
+  },
+  "services": {
+    "save_gpx": {
+      "name": "Spara GPS-spår (GPX)",
+      "description": "Sparar de GPS-positioner som enheten har loggat på SD-kortet med Store and forward som ett GPX-spår i www/wican. Åtgärden returnerar adressen /local/wican/ följd av filnamnet. Spåret innehåller positioner över tid, vilket timstatistiken inte kan lagra.",
+      "fields": {
+        "device_id": {
+          "name": "Enhet",
+          "description": "Den MeatPi-enhet vars GPS-spår du vill spara."
+        },
+        "hours": {
+          "name": "Antal timmar bakåt",
+          "description": "Hur långt tillbaka spåret ska sträcka sig i timmar, högst 30 dagar."
+        }
+      }
+    },
+    "sleep": {
+      "name": "Försätt i viloläge",
+      "description": "Försätter enheten i viloläge efter några sekunder oavsett enhetens egna inställningar för viloläge. Enheten vaknar när batterispänningen stiger över gränsen för väckning (när motorn startar) eller när den angivna vilotiden har gått, om du har angett en sådan. Om Home Assistant håller enheten vaken avbryts det. Kräver version 6.0.0-beta.17 eller senare av den fasta programvaran.",
+      "fields": {
+        "device_id": {
+          "name": "Enhet",
+          "description": "Den MeatPi-enhet som du vill försätta i viloläge."
+        },
+        "wake_after": {
+          "name": "Väck efter",
+          "description": "Enheten vaknar automatiskt efter den här tiden (10 sekunder till 7 dagar). Du måste ange en tid om motorn är igång eller en laddare är ansluten. Då är batterispänningen redan tillräckligt hög för att väcka enheten, men spänningen måste först sjunka och sedan stiga igen för att väckningen ska utlösas."
+        }
+      }
+    },
+    "keep_awake": {
+      "name": "Håll vaken",
+      "description": "Håller enheten vaken under en viss tid. Under tiden fortsätter enheten att läsa av bilen och går inte in i viloläge när den vanliga fördröjningen löper ut. Vid kritiskt låg batterispänning går enheten ändå in i viloläge. Åtgärden motsvarar reglaget Håll vaken, som är på under hela perioden. Stäng av reglaget för att avsluta i förtid. Om enheten är i viloläge eller utom räckhåll börjar perioden när enheten skickar data igen. Kräver version 6.0.0-beta.17 eller senare av den fasta programvaran.",
+      "fields": {
+        "device_id": {
+          "name": "Enhet",
+          "description": "Den MeatPi-enhet som du vill hålla vaken."
+        },
+        "duration": {
+          "name": "Varaktighet",
+          "description": "Hur länge enheten ska hållas vaken (högst 7 dagar)."
+        },
+        "poll": {
+          "name": "Fortsätt läsa av bilen",
+          "description": "På (standard): Enheten fortsätter att läsa av bilen medan den hålls vaken, även när batterispänningen ligger under gränsen för viloläge och avläsningen normalt skulle pausas. Av: Enheten hålls vaken så att du kan hämta data eller öppna webbgränssnittet. Avläsningen av bilen pausas när spänningen ligger under gränsen för viloläge."
+        }
+      }
+    }
+  }
+}
