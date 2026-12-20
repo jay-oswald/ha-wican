@@ -704,6 +704,7 @@ is not the same as no codes. Attributes:
 | `ecus` | How many control units answered. |
 | `scanning` | A scan runs at this moment. |
 | `enabled` | Trouble codes are switched on on the device. |
+| `last_error` | Why the device's last scan found no car, in its own words ("no ECU response (ignition on?)" with the ignition off); empty after a scan that worked. |
 
 The `description` comes from the code databases uploaded to the device (its
 own page, AutoPID). Without a database, or for a code it does not list,

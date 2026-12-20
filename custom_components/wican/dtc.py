@@ -113,6 +113,10 @@ class DtcReport:
     mil: bool | None = None
     ecus: int | None = None
     codes: tuple[TroubleCode, ...] = field(default_factory=tuple)
+    # Why the last scan found nothing, in the device's words ("no ECU
+    # response (ignition on?)" with the ignition off); None after a scan
+    # that worked.
+    error: str | None = None
 
     @property
     def count(self) -> int:
@@ -229,6 +233,7 @@ def parse_dtc_answer(body: Any) -> DtcReport | None:
         mil=mil if isinstance(mil, bool) else None,
         ecus=_count(report.get("ecus")),
         codes=_codes(report),
+        error=_text(report.get("error"), 120),
     )
 
 

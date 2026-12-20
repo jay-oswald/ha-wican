@@ -183,6 +183,9 @@
           },
           "enabled": {
             "name": "Trouble codes enabled on the device"
+          },
+          "last_error": {
+            "name": "Why the last scan found nothing"
           }
         }
       },

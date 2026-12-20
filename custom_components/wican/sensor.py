@@ -1146,6 +1146,7 @@ class MeatPiTroubleCodesSensorEntity(MeatPiEntity, RestoreSensor):
             "ecus": report.ecus,
             "scanning": report.scanning,
             "enabled": report.enabled,
+            "last_error": report.error,
         }
 
     @callback
@@ -1166,6 +1167,7 @@ class MeatPiTroubleCodesSensorEntity(MeatPiEntity, RestoreSensor):
         if state is not None:
             codes = _restored_codes(state.attributes.get("codes"))
             last_scan = state.attributes.get("last_scan")
+            last_error = state.attributes.get("last_error")
             self._restored_attributes = {
                 "codes": [code.as_dict() for code in codes],
                 "mil": state.attributes.get("mil"),
@@ -1175,6 +1177,7 @@ class MeatPiTroubleCodesSensorEntity(MeatPiEntity, RestoreSensor):
                 "ecus": state.attributes.get("ecus"),
                 "scanning": False,
                 "enabled": state.attributes.get("enabled"),
+                "last_error": last_error if isinstance(last_error, str) else None,
             }
             if trouble_codes is not None and self._restored_value is not None:
                 # What the sensor showed is known: a code is new only after it.

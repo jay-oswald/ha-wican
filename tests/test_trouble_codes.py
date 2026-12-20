@@ -166,6 +166,18 @@ def test_no_scan_yet_is_not_no_codes() -> None:
     assert report.mil is False
 
 
+def test_a_scan_that_found_no_car_says_why() -> None:
+    """The device's reason travels with the report; a long or odd one does not."""
+    answer = {**NO_SCAN_YET, "report": {**NO_SCAN_YET["report"], "error": "no ECU response (ignition on?)"}}
+    report = parse_dtc_answer(answer)
+    assert report is not None
+    assert not report.valid
+    assert report.error == "no ECU response (ignition on?)"
+    assert parse_dtc_answer(NO_SCAN_YET).error is None
+    too_long = {**NO_SCAN_YET, "report": {**NO_SCAN_YET["report"], "error": "x" * 200}}
+    assert parse_dtc_answer(too_long).error is None
+
+
 def test_a_report_with_codes_and_descriptions() -> None:
     """Each code once per kind and control unit; the count is of distinct codes."""
     report = parse_dtc_answer(
@@ -373,6 +385,7 @@ async def test_the_sensor_shows_the_codes(
     assert state.attributes["mil"] is True
     assert state.attributes["ecus"] == 2
     assert state.attributes["scanning"] is False
+    assert state.attributes["last_error"] is None
     assert state.attributes["last_scan"] == datetime.fromtimestamp(SCAN_TS, UTC)
     assert state.attributes["codes"] == [
         {"code": "P0420", "kind": "stored", "ecu": "7E8", "description": DESC["P0420"]},
@@ -442,6 +455,7 @@ async def test_the_sensor_across_a_reload(
     assert state is not None  # the entity of before, without the probe
     assert state.attributes["codes"][0]["code"] == "P0420"
     assert state.attributes["last_scan"] == datetime.fromtimestamp(SCAN_TS, UTC)
+    assert state.attributes["last_error"] is None  # restored like the others
 
 
 # ---- when the report is read ---------------------------------------------------------
